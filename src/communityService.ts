@@ -1,0 +1,521 @@
+/**
+ * Public profile summary and friends - Pokefeet backend.
+ *
+ * PROFILE (`/profile`)
+ *   `POST /profile` creates or updates the single `userstats` row of an account.
+ *   The body carries the same `uuid`/`pseudo` pair as `POST /saves`; the account
+ *   is created or renamed by the shared `upsertAccount`, so the pseudo rules
+ *   (unique, case-insensitive, rename of one's own account only) are identical
+ *   on both routes. The game sends a summary only - level, total XP, profile
+ *   icon and counters - never the save file.
+ *
+ *   `GET /profile?uuid=` answers `exists: false` for an account that never
+ *   published, exactly like `GET /saves`.
+ *
+ * FRIENDS (`/friends`)
+ *   A follow is directed and stored in the `friends` table. Adding a friend
+ *   requires:
+ *     - a valid UUID whose account already published its profile;
+ *     - the pseudo of an existing account that also published its profile;
+ *     - a different account (self-follow is refused).
+ *   `GET /friends?uuid=` returns the `userstats` rows of the followed accounts,
+ *   never their saves. `DELETE /friends?uuid=&pseudo=` removes the follow.
+ *
+ * Reference: `sql/schema/03-userstats.sql`, `sql/schema/04-friends.sql` and
+ * `doc/api.md`.
+ */
+import {
+  normalizePseudo,
+  normalizeUuid,
+  readAccountByPseudo,
+  readAccountByUuid,
+  upsertAccount,
+} from './saveService.ts';
+import type { SaveRouteResult } from './saveService.ts';
+
+/** Identifier shape accepted for a profile icon of `data/profile_icons.json`. */
+export const PROFILE_ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/i;
+
+/** Upper bounds of the counters: a corrupted client cannot write overflow. */
+const LEVEL_MAX = 10000;
+const TOTAL_XP_MAX = 1000000000;
+const COUNTER_MAX = 1000000000;
+
+/** One published profile, as stored in `userstats`. */
+export interface UserStats {
+  level: number;
+  total_xp: number;
+  profile_icon: string;
+  daily_played: number;
+  daily_completed: number;
+  daily_perfects: number;
+  weekly_played: number;
+  weekly_completed: number;
+  weekly_perfects: number;
+  marathon_best_score: number;
+  marathon_best_streak: number;
+  challenges_completed: number;
+  dex_found: number;
+}
+
+/** A `userstats` row plus its server timestamp. */
+export interface UserStatsRow extends UserStats {
+  updated_at: string;
+}
+
+/** A friend as returned by `GET /friends`. */
+export interface FriendSummary extends UserStatsRow {
+  pseudo: string;
+}
+
+const COUNTER_FIELDS: Array<[Exclude<keyof UserStats, 'profile_icon'>, number]> = [
+  ['total_xp', TOTAL_XP_MAX],
+  ['daily_played', COUNTER_MAX],
+  ['daily_completed', COUNTER_MAX],
+  ['daily_perfects', COUNTER_MAX],
+  ['weekly_played', COUNTER_MAX],
+  ['weekly_completed', COUNTER_MAX],
+  ['weekly_perfects', COUNTER_MAX],
+  ['marathon_best_score', COUNTER_MAX],
+  ['marathon_best_streak', COUNTER_MAX],
+  ['challenges_completed', COUNTER_MAX],
+  ['dex_found', COUNTER_MAX],
+];
+
+const SELECT_FIELDS = [
+  'level',
+  'total_xp',
+  'profile_icon',
+  'daily_played',
+  'daily_completed',
+  'daily_perfects',
+  'weekly_played',
+  'weekly_completed',
+  'weekly_perfects',
+  'marathon_best_score',
+  'marathon_best_streak',
+  'challenges_completed',
+  'dex_found',
+  'updated_at',
+].join(', ');
+
+/**
+ * Reads one bounded integer.
+ *
+ * @param {unknown} value - Raw value from the body.
+ * @param {number} min - Smallest accepted value.
+ * @param {number} max - Largest accepted value.
+ * @returns {number|null} The integer, or null when it is not one.
+ */
+function readInteger(value: unknown, min: number, max: number): number | null {
+  const number = typeof value === 'number'
+    ? value
+    : (typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN);
+  if (!Number.isFinite(number) || !Number.isInteger(number)) return null;
+  if (number < min || number > max) return null;
+  return number;
+}
+
+/**
+ * Validates the summary sent by the game.
+ *
+ * Every counter is optional and defaults to 0; a present value must be a
+ * non-negative integer. `level` defaults to 1 and `profile_icon` to `level-0`.
+ *
+ * @param {unknown} value - `stats` field of the request body.
+ * @returns {UserStats|null} The normalized summary, or null when invalid.
+ */
+export function normalizeStats(value: unknown): UserStats | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+
+  const stats: UserStats = {
+    level: 1,
+    total_xp: 0,
+    profile_icon: 'level-0',
+    daily_played: 0,
+    daily_completed: 0,
+    daily_perfects: 0,
+    weekly_played: 0,
+    weekly_completed: 0,
+    weekly_perfects: 0,
+    marathon_best_score: 0,
+    marathon_best_streak: 0,
+    challenges_completed: 0,
+    dex_found: 0,
+  };
+
+  if (raw.level !== undefined && raw.level !== null) {
+    const level = readInteger(raw.level, 1, LEVEL_MAX);
+    if (level === null) return null;
+    stats.level = level;
+  }
+
+  for (const [field, max] of COUNTER_FIELDS) {
+    if (raw[field] === undefined || raw[field] === null) continue;
+    const counter = readInteger(raw[field], 0, max);
+    if (counter === null) return null;
+    stats[field] = counter;
+  }
+
+  if (raw.profile_icon !== undefined && raw.profile_icon !== null) {
+    if (typeof raw.profile_icon !== 'string') return null;
+    const icon = raw.profile_icon.trim();
+    if (!PROFILE_ICON_PATTERN.test(icon)) return null;
+    stats.profile_icon = icon;
+  }
+
+  return stats;
+}
+
+/**
+ * Reads the published profile of one account.
+ *
+ * @param {D1Database} db - D1 binding.
+ * @param {string} uuid - Account UUID.
+ * @returns {Promise<UserStatsRow|null>} The row, or null when nothing was published.
+ */
+async function readUserStats(db: D1Database, uuid: string): Promise<UserStatsRow | null> {
+  const row = await db
+    .prepare(`SELECT ${SELECT_FIELDS} FROM userstats WHERE uuid = ?`)
+    .bind(uuid)
+    .first<UserStatsRow>();
+  return row ?? null;
+}
+
+/**
+ * Creates or replaces the profile row of an account.
+ *
+ * @param {D1Database} db - D1 binding.
+ * @param {string} uuid - Account UUID.
+ * @param {UserStats} stats - Normalized summary.
+ * @returns {Promise<string|null>} The server timestamp of the write.
+ */
+async function saveUserStats(db: D1Database, uuid: string, stats: UserStats): Promise<string | null> {
+  await db
+    .prepare(
+      `INSERT INTO userstats (
+         uuid, level, total_xp, profile_icon,
+         daily_played, daily_completed, daily_perfects,
+         weekly_played, weekly_completed, weekly_perfects,
+         marathon_best_score, marathon_best_streak,
+         challenges_completed, dex_found, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(uuid) DO UPDATE SET
+         level = excluded.level,
+         total_xp = excluded.total_xp,
+         profile_icon = excluded.profile_icon,
+         daily_played = excluded.daily_played,
+         daily_completed = excluded.daily_completed,
+         daily_perfects = excluded.daily_perfects,
+         weekly_played = excluded.weekly_played,
+         weekly_completed = excluded.weekly_completed,
+         weekly_perfects = excluded.weekly_perfects,
+         marathon_best_score = excluded.marathon_best_score,
+         marathon_best_streak = excluded.marathon_best_streak,
+         challenges_completed = excluded.challenges_completed,
+         dex_found = excluded.dex_found,
+         updated_at = datetime('now')`
+    )
+    .bind(
+      uuid,
+      stats.level,
+      stats.total_xp,
+      stats.profile_icon,
+      stats.daily_played,
+      stats.daily_completed,
+      stats.daily_perfects,
+      stats.weekly_played,
+      stats.weekly_completed,
+      stats.weekly_perfects,
+      stats.marathon_best_score,
+      stats.marathon_best_streak,
+      stats.challenges_completed,
+      stats.dex_found
+    )
+    .run();
+
+  const row = await db
+    .prepare('SELECT updated_at FROM userstats WHERE uuid = ?')
+    .bind(uuid)
+    .first<{ updated_at: string }>();
+  return row?.updated_at ?? null;
+}
+
+/**
+ * Reads the JSON body of a request.
+ *
+ * @param {Request} request - Incoming request.
+ * @returns {Promise<Record<string, unknown>|null>} The body, or null when invalid.
+ */
+async function readBody(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed = await request.json<unknown>();
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `POST /profile` - publishes or updates the summary of an account.
+ *
+ * @param {D1Database} db - D1 binding.
+ * @param {Record<string, unknown>} body - Request body.
+ * @returns {Promise<SaveRouteResult>} The result.
+ */
+async function publishProfile(db: D1Database, body: Record<string, unknown>): Promise<SaveRouteResult> {
+  const uuid = normalizeUuid(body.uuid);
+  const pseudo = normalizePseudo(body.pseudo);
+  const stats = normalizeStats(body.stats);
+
+  if (!uuid) {
+    return { status: 400, body: { error: "Le champ 'uuid' doit être un UUID v4 valide." } };
+  }
+  if (!pseudo) {
+    return { status: 400, body: { error: "Le champ 'pseudo' est requis (1 à 30 caractères)." } };
+  }
+  if (!stats) {
+    return {
+      status: 400,
+      body: { code: 'invalid_stats', error: "Le résumé 'stats' est invalide." },
+    };
+  }
+
+  const account = await upsertAccount(db, uuid, pseudo);
+  if (!account.ok) {
+    return {
+      status: 409,
+      body: {
+        code: 'pseudo_taken',
+        error: 'Ce pseudo est déjà utilisé par un autre compte.',
+      },
+    };
+  }
+
+  const updatedAt = await saveUserStats(db, uuid, stats);
+  return {
+    status: 201,
+    body: {
+      pseudo,
+      level: stats.level,
+      updated_at: updatedAt,
+    },
+  };
+}
+
+/**
+ * `GET /profile?uuid=` - public summary of one account.
+ *
+ * @param {Request} request - Incoming request.
+ * @param {D1Database} db - D1 binding.
+ * @returns {Promise<SaveRouteResult>} The result.
+ */
+async function readProfile(request: Request, db: D1Database): Promise<SaveRouteResult> {
+  const url = new URL(request.url);
+  const uuid = normalizeUuid(url.searchParams.get('uuid'));
+  if (!uuid) {
+    return { status: 400, body: { error: "Le paramètre 'uuid' doit être un UUID v4 valide." } };
+  }
+
+  const account = await readAccountByUuid(db, uuid);
+  const stats = account ? await readUserStats(db, uuid) : null;
+
+  return {
+    status: 200,
+    body: {
+      exists: Boolean(account && stats),
+      pseudo: account?.pseudo ?? null,
+      stats: stats ?? null,
+    },
+  };
+}
+
+/**
+ * `GET /friends?uuid=` - summaries of the followed accounts.
+ *
+ * @param {Request} request - Incoming request.
+ * @param {D1Database} db - D1 binding.
+ * @returns {Promise<SaveRouteResult>} The result.
+ */
+async function listFriends(request: Request, db: D1Database): Promise<SaveRouteResult> {
+  const url = new URL(request.url);
+  const uuid = normalizeUuid(url.searchParams.get('uuid'));
+  if (!uuid) {
+    return { status: 400, body: { error: "Le paramètre 'uuid' doit être un UUID v4 valide." } };
+  }
+
+  const rows = await db
+    .prepare('SELECT followee_uuid FROM friends WHERE follower_uuid = ? ORDER BY created_at ASC')
+    .bind(uuid)
+    .all<{ followee_uuid: string }>();
+
+  const friends: FriendSummary[] = [];
+  for (const row of rows.results ?? []) {
+    const account = await readAccountByUuid(db, row.followee_uuid);
+    const stats = account ? await readUserStats(db, row.followee_uuid) : null;
+    if (!account || !stats) continue;
+    friends.push({ pseudo: account.pseudo, ...stats });
+  }
+  friends.sort((a, b) => a.pseudo.localeCompare(b.pseudo));
+
+  return { status: 200, body: { friends } };
+}
+
+/**
+ * `POST /friends` - follows the account that owns a pseudo.
+ *
+ * @param {D1Database} db - D1 binding.
+ * @param {Record<string, unknown>} body - Request body.
+ * @returns {Promise<SaveRouteResult>} The result.
+ */
+async function addFriend(db: D1Database, body: Record<string, unknown>): Promise<SaveRouteResult> {
+  const uuid = normalizeUuid(body.uuid);
+  const pseudo = normalizePseudo(body.pseudo);
+
+  if (!uuid) {
+    return { status: 400, body: { error: "Le champ 'uuid' doit être un UUID v4 valide." } };
+  }
+  if (!pseudo) {
+    return { status: 400, body: { error: "Le champ 'pseudo' est requis (1 à 30 caractères)." } };
+  }
+
+  const ownStats = await readUserStats(db, uuid);
+  if (!ownStats) {
+    return {
+      status: 403,
+      body: {
+        code: 'no_profile',
+        error: "Envoyez votre profil en ligne avant d'ajouter des amis.",
+      },
+    };
+  }
+
+  const target = await readAccountByPseudo(db, pseudo);
+  if (!target) {
+    return {
+      status: 404,
+      body: { code: 'unknown_pseudo', error: 'Aucun compte ne porte ce pseudo.' },
+    };
+  }
+  if (target.uuid.toLowerCase() === uuid) {
+    return {
+      status: 400,
+      body: { code: 'self_follow', error: 'Vous ne pouvez pas vous ajouter vous-même.' },
+    };
+  }
+
+  const targetStats = await readUserStats(db, target.uuid);
+  if (!targetStats) {
+    return {
+      status: 404,
+      body: {
+        code: 'target_no_profile',
+        error: "Cette personne n'a pas encore envoyé son profil en ligne.",
+      },
+    };
+  }
+
+  await db
+    .prepare('INSERT OR IGNORE INTO friends (follower_uuid, followee_uuid) VALUES (?, ?)')
+    .bind(uuid, target.uuid)
+    .run();
+
+  return {
+    status: 201,
+    body: { pseudo: target.pseudo, level: targetStats.level },
+  };
+}
+
+/**
+ * `DELETE /friends?uuid=&pseudo=` - stops following a pseudo.
+ *
+ * @param {Request} request - Incoming request.
+ * @param {D1Database} db - D1 binding.
+ * @returns {Promise<SaveRouteResult>} The result.
+ */
+async function removeFriend(request: Request, db: D1Database): Promise<SaveRouteResult> {
+  const url = new URL(request.url);
+  const uuid = normalizeUuid(url.searchParams.get('uuid'));
+  const pseudo = normalizePseudo(url.searchParams.get('pseudo'));
+
+  if (!uuid) {
+    return { status: 400, body: { error: "Le paramètre 'uuid' doit être un UUID v4 valide." } };
+  }
+  if (!pseudo) {
+    return { status: 400, body: { error: "Le paramètre 'pseudo' est requis." } };
+  }
+
+  const target = await readAccountByPseudo(db, pseudo);
+  if (!target) {
+    return {
+      status: 404,
+      body: { code: 'unknown_pseudo', error: 'Aucun compte ne porte ce pseudo.' },
+    };
+  }
+
+  const result = await db
+    .prepare('DELETE FROM friends WHERE follower_uuid = ? AND followee_uuid = ?')
+    .bind(uuid, target.uuid)
+    .run();
+
+  return {
+    status: 200,
+    body: { ok: true, removed: Boolean(result.meta?.changes) },
+  };
+}
+
+/**
+ * Answers the `/profile` routes.
+ *
+ * @param {Request} request - Incoming request.
+ * @param {D1Database} db - D1 binding.
+ * @param {string} path - Normalized pathname (no trailing slash).
+ * @returns {Promise<SaveRouteResult|null>} The result, or null when the path is not a profile route.
+ */
+export async function handleProfileRequest(
+  request: Request,
+  db: D1Database,
+  path: string
+): Promise<SaveRouteResult | null> {
+  if (!path.startsWith('/profile')) return null;
+  if (path !== '/profile') return { status: 404, body: { error: 'Route introuvable.' } };
+
+  if (request.method === 'GET') return readProfile(request, db);
+  if (request.method !== 'POST') {
+    return { status: 405, body: { error: 'Méthode non autorisée.' } };
+  }
+
+  const body = await readBody(request);
+  if (!body) return { status: 400, body: { error: 'JSON invalide.' } };
+  return publishProfile(db, body);
+}
+
+/**
+ * Answers the `/friends` routes.
+ *
+ * @param {Request} request - Incoming request.
+ * @param {D1Database} db - D1 binding.
+ * @param {string} path - Normalized pathname (no trailing slash).
+ * @returns {Promise<SaveRouteResult|null>} The result, or null when the path is not a friends route.
+ */
+export async function handleFriendsRequest(
+  request: Request,
+  db: D1Database,
+  path: string
+): Promise<SaveRouteResult | null> {
+  if (!path.startsWith('/friends')) return null;
+  if (path !== '/friends') return { status: 404, body: { error: 'Route introuvable.' } };
+
+  if (request.method === 'GET') return listFriends(request, db);
+  if (request.method === 'DELETE') return removeFriend(request, db);
+  if (request.method !== 'POST') {
+    return { status: 405, body: { error: 'Méthode non autorisée.' } };
+  }
+
+  const body = await readBody(request);
+  if (!body) return { status: 400, body: { error: 'JSON invalide.' } };
+  return addFriend(db, body);
+}

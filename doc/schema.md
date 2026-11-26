@@ -1,0 +1,105 @@
+# Schéma D1
+
+Quatre tables, dans `sql/schema/`. Les scripts sont idempotents
+(`IF NOT EXISTS`) : les rejouer ne perd aucune donnée. Appliquer
+`01-accounts.sql` avant les autres (clé étrangère), `02-saves.sql`,
+`03-userstats.sql` puis `04-friends.sql`.
+
+## `accounts`
+
+| Colonne | Type | Rôle |
+| --- | --- | --- |
+| `uuid` | `TEXT PRIMARY KEY` | UUID v4 généré par le jeu. Seul identifiant d'écriture et de lecture. |
+| `pseudo` | `TEXT NOT NULL COLLATE NOCASE UNIQUE` | Nom affiché, 1 à 30 caractères. Unique sans tenir compte de la casse. |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | Date de création, heure serveur. |
+| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | Dernier changement de pseudo. |
+
+La contrainte `UNIQUE` crée son propre index : la vérification d'un pseudo à
+l'envoi est indexée, aucune index supplémentaire n'est nécessaire.
+
+## `saves`
+
+| Colonne | Type | Rôle |
+| --- | --- | --- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Ordre d'arrivée : deux envois dans la même seconde restent ordonnés. |
+| `uuid` | `TEXT NOT NULL` | Propriétaire, `REFERENCES accounts(uuid) ON DELETE CASCADE`. |
+| `save_blob` | `TEXT NOT NULL CHECK (length(save_blob) > 0)` | Le fichier `.txt` **tel quel**, sans transformation. |
+| `byte_size` | `INTEGER NOT NULL CHECK (byte_size > 0)` | Longueur du texte, pour auditer une ligne sans la lire. |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | Heure serveur de l'envoi. |
+
+Index `idx_saves_uuid` sur `(uuid, id DESC)` : lecture de la dernière
+sauvegarde et élagage à 5 restent indexés.
+
+## `userstats`
+
+Une seule ligne par compte : le profil public, mis à jour sur place par
+`POST /profile`.
+
+| Colonne | Type | Rôle |
+| --- | --- | --- |
+| `uuid` | `TEXT PRIMARY KEY` | Propriétaire, `REFERENCES accounts(uuid) ON DELETE CASCADE`. |
+| `level` | `INTEGER NOT NULL DEFAULT 1` | Niveau courant. |
+| `total_xp` | `INTEGER NOT NULL DEFAULT 0` | XP totale. |
+| `profile_icon` | `TEXT NOT NULL DEFAULT 'level-0'` | Identifiant de `data/profile_icons.json`. |
+| `daily_played`, `daily_completed`, `daily_perfects` | `INTEGER NOT NULL DEFAULT 0` | Compteurs Daily. |
+| `weekly_played`, `weekly_completed`, `weekly_perfects` | `INTEGER NOT NULL DEFAULT 0` | Compteurs Weekly. |
+| `marathon_best_score`, `marathon_best_streak` | `INTEGER NOT NULL DEFAULT 0` | Records Marathon. |
+| `challenges_completed` | `INTEGER NOT NULL DEFAULT 0` | Challenges bonus terminés. |
+| `dex_found` | `INTEGER NOT NULL DEFAULT 0` | Pokémon enregistrés. |
+| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | Heure serveur du dernier envoi. |
+
+Aucun texte de sauvegarde n'est stocké ici. Les compteurs sont bornés par le
+Worker (entiers positifs) et par des `CHECK` en base.
+
+## `friends`
+
+| Colonne | Type | Rôle |
+| --- | --- | --- |
+| `follower_uuid` | `TEXT NOT NULL` | Joueur qui suit, `REFERENCES accounts(uuid) ON DELETE CASCADE`. |
+| `followee_uuid` | `TEXT NOT NULL` | Joueur suivi, `REFERENCES accounts(uuid) ON DELETE CASCADE`. |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now'))` | Heure serveur de l'ajout. |
+
+Clé primaire `(follower_uuid, followee_uuid)` : suivre deux fois ne crée pas de
+doublon. `CHECK (follower_uuid <> followee_uuid)` interdit de se suivre
+soi-même. Index `idx_friends_followee` pour la lecture inverse et la suppression
+en cascade.
+
+## Règles garanties par le Worker
+
+- Un pseudo appartient à **un seul** UUID, casse ignorée. Changer la casse de son
+  propre pseudo est accepté ; prendre le pseudo d'un autre compte répond `409`.
+- Une suppression de compte (`DELETE FROM accounts WHERE uuid = …`) supprime ses
+  sauvegardes par cascade.
+- Après chaque insertion, `trimSaves` ne garde que les 5 `id` les plus grands du
+  compte.
+- Taille maximale d'une sauvegarde : 1 000 000 caractères (`MAX_SAVE_BYTES`).
+  D1 documente une limite de 2 000 000 octets par ligne ; une ligne contient
+  aussi `uuid`, `byte_size` et `created_at`, d'où la marge de moitié.
+- Un `POST /profile` met à jour la ligne `userstats` du compte, jamais une
+  deuxième ligne ; le pseudo suit les mêmes règles que la sauvegarde en ligne.
+- Un ami ne peut être ajouté que si les deux comptes ont publié leur profil.
+  `GET /friends` ne renvoie que `userstats`, jamais `saves`.
+
+## Maintenance
+
+```sql
+-- Comptes et nombre de sauvegardes
+SELECT a.uuid, a.pseudo, COUNT(s.id) AS saves
+FROM accounts a LEFT JOIN saves s ON s.uuid = a.uuid
+GROUP BY a.uuid ORDER BY a.created_at DESC;
+
+-- Supprimer un compte et ses sauvegardes (cascade)
+DELETE FROM accounts WHERE uuid = '6f9619ff-8b86-4111-b42d-00cf4fc964ff';
+
+-- Profils publiés et nombre d'amis
+SELECT a.pseudo, u.level, u.profile_icon, u.updated_at,
+       (SELECT COUNT(*) FROM friends f WHERE f.follower_uuid = a.uuid) AS following
+FROM accounts a JOIN userstats u ON u.uuid = a.uuid
+ORDER BY u.updated_at DESC;
+
+-- Vérifier l'unicité des pseudos (doit renvoyer 0 ligne)
+SELECT lower(pseudo), COUNT(*) FROM accounts GROUP BY lower(pseudo) HAVING COUNT(*) > 1;
+
+-- Vérifier qu'aucun compte ne se suit lui-même (doit renvoyer 0 ligne)
+SELECT * FROM friends WHERE follower_uuid = followee_uuid;
+```

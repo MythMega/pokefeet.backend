@@ -1,0 +1,313 @@
+# API — sauvegarde en ligne
+
+Base URL : `https://pokefeet-backend.jordanmorindev.workers.dev`
+
+Aucune clé API ni en-tête d'authentification : **l'UUID du compte est le
+justificatif**. Il est généré par le jeu, stocké dans le cookie `pk_account_uuid`
+et écrit dans chaque fichier de sauvegarde.
+
+## Règles générales
+
+1. **CORS** : `Access-Control-Allow-Origin: *`, méthodes `GET, POST, DELETE,
+   OPTIONS`, en-tête `Content-Type`. `Cache-Control: no-store` sur toutes les
+   réponses.
+2. **Format d'erreur** : `{ "error": "message" }`, plus `code: "pseudo_taken"`
+   sur le conflit de pseudo.
+3. **UUID** : UUID v4, accepté en minuscules comme en majuscules, normalisé en
+   minuscules. Toute autre forme répond `400`.
+4. **Pseudo** : 1 à 30 caractères après `trim`, sans caractère de contrôle,
+   unique en base **sans tenir compte de la casse** (`Ash` et `ash` sont le même
+   pseudo). Il peut être changé à chaque envoi, tant qu'il est libre.
+5. **Sauvegarde** : texte non vide, ≤ 1 000 000 caractères. Le Worker ne
+   l'interprète jamais : le jeu vérifie le hash et l'UUID avant de l'importer.
+6. **Rétention** : les 5 envois les plus récents d'un compte sont conservés ; les
+   plus anciens sont supprimés après chaque insertion.
+
+---
+
+## 1. Envoyer une sauvegarde
+
+- **Méthode** : `POST`
+- **URL** : `/saves`
+- **En-tête** : `Content-Type: application/json`
+
+### Corps
+
+```json
+{
+  "uuid": "6f9619ff-8b86-4111-b42d-00cf4fc964ff",
+  "pseudo": "Ash",
+  "save": "POKEFEET_SAVE v3\nExported: 2026-11-26T12:00:00.000Z\n---DATA---\n{…}\n---HASH---\nabc12345\n"
+}
+```
+
+### Réponse `201 Created`
+
+```json
+{
+  "saved_at": "2026-11-26 12:00:00",
+  "pseudo": "Ash",
+  "kept": 5
+}
+```
+
+- Le compte est créé au premier envoi, avec le pseudo fourni.
+- Un envoi ultérieur du même UUID peut changer le pseudo : c'est le pseudo
+  renvoyé par la réponse qui fait foi côté jeu.
+- `saved_at` est l'heure **du serveur**, au format `YYYY-MM-DD HH:MM:SS` (UTC).
+
+### Erreurs
+
+| Code | Cas |
+| --- | --- |
+| `400` | `uuid` absent ou non v4, `pseudo` vide/trop long/avec caractère de contrôle, `save` vide, JSON invalide |
+| `409` | `code: "pseudo_taken"` — le pseudo appartient à un autre UUID |
+| `413` | sauvegarde au-delà de 1 000 000 caractères |
+| `405` | méthode autre que `GET`/`POST`/`OPTIONS` |
+
+Exemple de conflit :
+
+```json
+{
+  "code": "pseudo_taken",
+  "error": "Ce pseudo est déjà utilisé par un autre compte."
+}
+```
+
+Le jeu ouvre alors une popup : choisir un autre pseudo (nouvel envoi) ou annuler.
+Rien n'est écrit tant que le pseudo n'est pas accepté.
+
+---
+
+## 2. Récupérer la dernière sauvegarde
+
+- **Méthode** : `GET`
+- **URL** : `/saves?uuid=<uuid>`
+
+### Réponse `200 OK`
+
+```json
+{
+  "exists": true,
+  "pseudo": "Ash",
+  "saved_at": "2026-11-26 12:00:00",
+  "save": "POKEFEET_SAVE v3\n…"
+}
+```
+
+Compte sans envoi (réponse normale, pas une erreur) :
+
+```json
+{
+  "exists": false,
+  "pseudo": null,
+  "saved_at": null,
+  "save": null
+}
+```
+
+Un UUID inconnu répond aussi `200 { exists: false }` : l'API ne distingue pas
+« compte inconnu » de « compte sans sauvegarde ».
+
+### Erreurs
+
+| Code | Cas |
+| --- | --- |
+| `400` | `uuid` absent, vide ou non v4 |
+| `405` | méthode autre que `GET`/`POST`/`OPTIONS` |
+
+---
+
+## 3. Publier ou lire un profil
+
+Le profil est un résumé **`userstats`** : une seule ligne par compte, jamais la
+sauvegarde. Il est créé ou remplacé par `POST /profile` et lu par
+`GET /profile?uuid=`.
+
+### 3.1 Publier / mettre à jour
+
+- **Méthode** : `POST`
+- **URL** : `/profile`
+
+```json
+{
+  "uuid": "6f9619ff-8b86-4111-b42d-00cf4fc964ff",
+  "pseudo": "Ash",
+  "stats": {
+    "level": 7,
+    "total_xp": 1234,
+    "profile_icon": "shop-scout-1",
+    "daily_played": 12,
+    "daily_completed": 10,
+    "daily_perfects": 3,
+    "weekly_played": 4,
+    "weekly_completed": 4,
+    "weekly_perfects": 1,
+    "marathon_best_score": 88,
+    "marathon_best_streak": 42,
+    "challenges_completed": 6,
+    "dex_found": 151
+  }
+}
+```
+
+Tous les compteurs de `stats` sont facultatifs (défaut `0`), `level` vaut `1`
+par défaut et `profile_icon` vaut `level-0`. Un compteur présent doit être un
+entier positif ou nul ; `profile_icon` doit suivre `[a-z0-9][a-z0-9-]{0,63}`.
+
+Réponse `201 Created` :
+
+```json
+{ "pseudo": "Ash", "level": 7, "updated_at": "2026-11-26 12:00:00" }
+```
+
+Le compte est créé au premier envoi, avec les mêmes règles de pseudo que
+`POST /saves` (unique sans tenir compte de la casse, renommage de son propre
+compte autorisé).
+
+| Code | Cas |
+| --- | --- |
+| `400` | UUID invalide, pseudo absent/invalide, `stats` invalide (`code: "invalid_stats"`), JSON invalide |
+| `409` | `code: "pseudo_taken"` — le pseudo appartient à un autre UUID |
+| `405` | méthode autre que `GET`/`POST`/`OPTIONS` |
+
+### 3.2 Lire un profil
+
+- **Méthode** : `GET`
+- **URL** : `/profile?uuid=<uuid>`
+
+```json
+{
+  "exists": true,
+  "pseudo": "Ash",
+  "stats": {
+    "level": 7,
+    "total_xp": 1234,
+    "profile_icon": "shop-scout-1",
+    "daily_played": 12,
+    "daily_completed": 10,
+    "daily_perfects": 3,
+    "weekly_played": 4,
+    "weekly_completed": 4,
+    "weekly_perfects": 1,
+    "marathon_best_score": 88,
+    "marathon_best_streak": 42,
+    "challenges_completed": 6,
+    "dex_found": 151,
+    "updated_at": "2026-11-26 12:00:00"
+  }
+}
+```
+
+Un compte qui n'a jamais publié répond `200 { "exists": false, "pseudo":
+null, "stats": null }`.
+
+---
+
+## 4. Amis
+
+Un ami est un **abonnement dirigé** : suivre quelqu'un permet de lire sa ligne
+`userstats`, jamais sa sauvegarde. Il faut avoir publié son propre profil et la
+personne visée doit avoir publié le sien.
+
+### 4.1 Suivre un ami
+
+- **Méthode** : `POST`
+- **URL** : `/friends`
+
+```json
+{ "uuid": "6f9619ff-8b86-4111-b42d-00cf4fc964ff", "pseudo": "Misty" }
+```
+
+Ici `pseudo` est celui de la personne à suivre. Réponse `201` :
+
+```json
+{ "pseudo": "Misty", "level": 4 }
+```
+
+Suivre deux fois la même personne ne change rien (idempotent).
+
+| Code | Cas |
+| --- | --- |
+| `400` | UUID/pseudo invalide, `code: "self_follow"` (soi-même) |
+| `403` | `code: "no_profile"` — l'appelant n'a pas publié son profil |
+| `404` | `code: "unknown_pseudo"` ou `code: "target_no_profile"` |
+
+### 4.2 Lister ses amis
+
+- **Méthode** : `GET`
+- **URL** : `/friends?uuid=<uuid>`
+
+```json
+{
+  "friends": [
+    {
+      "pseudo": "Misty",
+      "level": 4,
+      "total_xp": 500,
+      "profile_icon": "challenge-venimous-1",
+      "daily_played": 20,
+      "daily_completed": 18,
+      "daily_perfects": 5,
+      "weekly_played": 6,
+      "weekly_completed": 5,
+      "weekly_perfects": 2,
+      "marathon_best_score": 90,
+      "marathon_best_streak": 51,
+      "challenges_completed": 9,
+      "dex_found": 210,
+      "updated_at": "2026-11-26 12:00:00"
+    }
+  ]
+}
+```
+
+La réponse ne contient aucun champ de sauvegarde.
+
+### 4.3 Ne plus suivre
+
+- **Méthode** : `DELETE`
+- **URL** : `/friends?uuid=<uuid>&pseudo=<pseudo>`
+
+```json
+{ "ok": true, "removed": true }
+```
+
+`removed: false` quand la personne n'était pas suivie ; un pseudo inconnu
+répond `404 { "code": "unknown_pseudo" }`.
+
+---
+
+## 5. Hors périmètre
+
+- Pas de liste des comptes, pas de recherche publique par pseudo, pas de suppression.
+- Pas de version antérieure exposée : seule la dernière sauvegarde est lue.
+- Aucun contenu de sauvegarde n'est renvoyé par une autre route.
+- Pas de demandes d'amis, de likes ni d'échanges : un ami est un abonnement
+  unilatéral, supprimable à tout moment.
+- Aucune authentification : l'UUID est le seul justificatif, pour le profil et
+  les amis comme pour les sauvegardes.
+
+## 6. Côté jeu
+
+`js/data/cloud-save.js` :
+
+- `push(pseudo)` → `DataManager.createSaveText()` puis `POST /saves` ;
+- `pull()` → `GET /saves`, puis `DataManager.importSaveText()` qui vérifie le
+  hash FNV-1a et l'UUID du compte avant toute fusion.
+
+Le pseudo saisi dans **Paramètres › Données › Sauvegarde en ligne** sert à
+l'envoi ; il est recopié dans `pk_pseudo` après un succès. L'UUID affiché dans
+**Paramètres › Profil** peut être copié et régénéré (avec avertissement).
+
+`js/data/cloud-profile.js` appelle les routes de profil et d'amis :
+
+- `send(pseudo)` → `POST /profile` (bouton **Envoyer mon profil** et chaque
+  envoi de sauvegarde en ligne) ;
+- `getOwn()` → `GET /profile?uuid=` ;
+- `addFriend(pseudo)` → `POST /friends`, `listFriends()` → `GET /friends`,
+  `removeFriend(pseudo)` → `DELETE /friends`.
+
+`js/data/profile-summary.js` produit le résumé `userstats` ; il ne lit jamais
+le fichier de sauvegarde, seulement les compteurs locaux (IndexedDB, cookies).
+Les erreurs sont montrées dans la popup `PokefeetModal` du jeu.

@@ -1,0 +1,14 @@
+{
+  "name": "pokefeet-backend",
+  "version": "1.0.0",
+  "description": "Cloudflare Worker + D1 backend for Pokefeet online saves (zero dependencies)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy",
+    "test": "node --experimental-strip-types --test test/saves.test.js test/community.test.js",
+    "db:init": "npx wrangler d1 execute pokefeet-db --file=./sql/schema/01-accounts.sql --remote && npx wrangler d1 execute pokefeet-db --file=./sql/schema/02-saves.sql --remote && npx wrangler d1 execute pokefeet-db --file=./sql/schema/03-userstats.sql --remote && npx wrangler d1 execute pokefeet-db --file=./sql/schema/04-friends.sql --remote",
+    "db:init:local": "npx wrangler d1 execute pokefeet-db --file=./sql/schema/01-accounts.sql --local && npx wrangler d1 execute pokefeet-db --file=./sql/schema/02-saves.sql --local && npx wrangler d1 execute pokefeet-db --file=./sql/schema/03-userstats.sql --local && npx wrangler d1 execute pokefeet-db --file=./sql/schema/04-friends.sql --local"
+  }
+}

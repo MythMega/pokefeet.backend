@@ -1,0 +1,10 @@
+# Secrets locaux de `wrangler dev` : jamais commités.
+.dev.vars
+
+# État local D1 de `wrangler dev` et journaux d'essai.
+.wrangler/
+.dryrun/
+dev.log
+
+# Dépendances et cache de `wrangler dev`.
+node_modules/

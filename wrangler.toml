@@ -1,0 +1,12 @@
+name = "pokefeet-backend"
+main = "src/index.ts"
+compatibility_date = "2026-04-01"
+workers_dev = true
+
+# Base D1 des sauvegardes en ligne. L'identifiant est celui de la base créée
+# pour Pokefeet ; `database_name` doit être le nom exact de la base dans le
+# tableau de bord Cloudflare (voir `doc/deploiement.md`).
+[[d1_databases]]
+binding = "DB"
+database_name = "pokefeet-db"
+database_id = "84acd706-cc2c-40c7-92f3-693a5217b723"
