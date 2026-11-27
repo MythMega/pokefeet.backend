@@ -39,6 +39,8 @@ function fakeDb(seed = {}) {
     level: 1,
     total_xp: 0,
     profile_icon: 'level-0',
+    idpokefav: null,
+    pokefavshiny: 0,
     daily_played: 0,
     daily_completed: 0,
     daily_perfects: 0,
@@ -125,16 +127,18 @@ function fakeDb(seed = {}) {
             level: values[1],
             total_xp: values[2],
             profile_icon: values[3],
-            daily_played: values[4],
-            daily_completed: values[5],
-            daily_perfects: values[6],
-            weekly_played: values[7],
-            weekly_completed: values[8],
-            weekly_perfects: values[9],
-            marathon_best_score: values[10],
-            marathon_best_streak: values[11],
-            challenges_completed: values[12],
-            dex_found: values[13],
+            idpokefav: values[4],
+            pokefavshiny: values[5],
+            daily_played: values[6],
+            daily_completed: values[7],
+            daily_perfects: values[8],
+            weekly_played: values[9],
+            weekly_completed: values[10],
+            weekly_perfects: values[11],
+            marathon_best_score: values[12],
+            marathon_best_streak: values[13],
+            challenges_completed: values[14],
+            dex_found: values[15],
             updated_at: NOW,
           });
           return { success: true, meta: { changes: 1 } };
@@ -173,6 +177,8 @@ function statsBody(overrides = {}) {
     level: 7,
     total_xp: 1234,
     profile_icon: 'shop-scout-1',
+    idpokefav: '25',
+    pokefavshiny: true,
     daily_played: 12,
     daily_completed: 10,
     daily_perfects: 3,
@@ -187,16 +193,16 @@ function statsBody(overrides = {}) {
   };
 }
 
-function post(path, body) {
+function post(path, body, extraHeaders = {}) {
   return new Request(`https://pokefeet.test${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
     body: JSON.stringify(body),
   });
 }
 
-function get(path) {
-  return new Request(`https://pokefeet.test${path}`);
+function get(path, extraHeaders = {}) {
+  return new Request(`https://pokefeet.test${path}`, { headers: extraHeaders });
 }
 
 function remove(path) {
@@ -213,6 +219,10 @@ test('a summary defaults its counters and refuses invalid values', () => {
   const full = normalizeStats(statsBody());
   assert.equal(full.dex_found, 151);
   assert.equal(full.marathon_best_streak, 42);
+  assert.equal(full.idpokefav, '25');
+  assert.equal(full.pokefavshiny, true);
+  assert.equal(minimal.idpokefav, null);
+  assert.equal(minimal.pokefavshiny, false);
 
   assert.equal(normalizeStats(null), null);
   assert.equal(normalizeStats([]), null);
@@ -222,6 +232,10 @@ test('a summary defaults its counters and refuses invalid values', () => {
   assert.equal(normalizeStats({ daily_played: 'much' }), null);
   assert.equal(normalizeStats({ profile_icon: 'not an icon' }), null);
   assert.equal(normalizeStats({ profile_icon: 12 }), null);
+  assert.equal(normalizeStats({ idpokefav: 'not an index' }), null);
+  assert.equal(normalizeStats({ idpokefav: 25 }), null);
+  assert.equal(normalizeStats({ pokefavshiny: 'yes' }), null);
+  assert.equal(normalizeStats({ idpokefav: '' }).idpokefav, null);
 });
 
 test('POST /profile creates the account and its single stats row', async () => {
@@ -240,6 +254,8 @@ test('POST /profile creates the account and its single stats row', async () => {
   assert.equal(accounts.get(UUID).pseudo, 'Ash');
   assert.equal(userstats.size, 1);
   assert.equal(userstats.get(UUID).profile_icon, 'shop-scout-1');
+  assert.equal(userstats.get(UUID).idpokefav, '25');
+  assert.equal(userstats.get(UUID).pokefavshiny, 1);
   assert.equal(userstats.get(UUID).daily_perfects, 3);
   assert.ok(statements.some(({ sql }) => /ON CONFLICT\(uuid\)/.test(sql)));
 });
@@ -309,6 +325,8 @@ test('GET /profile returns the summary, or exists: false before publication', as
   assert.equal(found.body.pseudo, 'Ash');
   assert.equal(found.body.stats.level, 7);
   assert.equal(found.body.stats.dex_found, 151);
+  assert.equal(found.body.stats.idpokefav, '25');
+  assert.equal(found.body.stats.pokefavshiny, true);
 
   const unknown = await handleProfileRequest(get(`/profile?uuid=${SILENT_UUID}`), db, '/profile');
   assert.equal(unknown.status, 200);
@@ -403,6 +421,8 @@ test('a followed account is listed with its summary and never its save', async (
   assert.equal(friend.level, 4);
   assert.equal(friend.total_xp, 500);
   assert.equal(friend.dex_found, 151);
+  assert.equal(friend.idpokefav, '25');
+  assert.equal(friend.pokefavshiny, true);
   assert.equal(friend.updated_at, NOW);
   assert.equal('save' in friend, false);
   assert.equal('save_blob' in friend, false);
@@ -447,6 +467,31 @@ test('the community routes own /profile and /friends only', async () => {
   assert.equal((await handleProfileRequest(get('/profile'), db, '/profile')).status, 400);
   assert.equal((await handleFriendsRequest(get('/friends'), db, '/friends')).status, 400);
   assert.equal((await handleFriendsRequest(get('/friends?uuid=nope'), db, '/friends')).status, 400);
+});
+
+test('the X-Pokefeet-Env header routes every request to the test database', async () => {
+  const production = fakeDb();
+  const testing = fakeDb();
+  const env = { DB: production.db, DB_TEST: testing.db };
+  const header = { 'X-Pokefeet-Env': 'test' };
+
+  const published = await worker.fetch(
+    post('/profile', { uuid: UUID, pseudo: 'Ash', stats: statsBody() }, header),
+    env
+  );
+  assert.equal(published.status, 201);
+  assert.equal(testing.userstats.size, 1, 'the summary lands in the test database');
+  assert.equal(production.userstats.size, 0, 'the production database is untouched');
+
+  const read = await worker.fetch(get(`/profile?uuid=${UUID}`, header), env);
+  assert.equal((await read.json()).exists, true);
+
+  const missing = await worker.fetch(
+    get(`/profile?uuid=${UUID}`, header),
+    { DB: production.db }
+  );
+  assert.equal(missing.status, 503);
+  assert.equal((await missing.json()).code, 'no_test_db');
 });
 
 test('the worker exposes the new routes and DELETE in CORS', async () => {

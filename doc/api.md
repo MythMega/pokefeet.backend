@@ -9,8 +9,8 @@ et écrit dans chaque fichier de sauvegarde.
 ## Règles générales
 
 1. **CORS** : `Access-Control-Allow-Origin: *`, méthodes `GET, POST, DELETE,
-   OPTIONS`, en-tête `Content-Type`. `Cache-Control: no-store` sur toutes les
-   réponses.
+   OPTIONS`, en-têtes `Content-Type` et `X-Pokefeet-Env`. `Cache-Control:
+   no-store` sur toutes les réponses.
 2. **Format d'erreur** : `{ "error": "message" }`, plus `code: "pseudo_taken"`
    sur le conflit de pseudo.
 3. **UUID** : UUID v4, accepté en minuscules comme en majuscules, normalisé en
@@ -137,6 +137,8 @@ sauvegarde. Il est créé ou remplacé par `POST /profile` et lu par
     "level": 7,
     "total_xp": 1234,
     "profile_icon": "shop-scout-1",
+    "idpokefav": "25",
+    "pokefavshiny": true,
     "daily_played": 12,
     "daily_completed": 10,
     "daily_perfects": 3,
@@ -154,6 +156,11 @@ sauvegarde. Il est créé ou remplacé par `POST /profile` et lu par
 Tous les compteurs de `stats` sont facultatifs (défaut `0`), `level` vaut `1`
 par défaut et `profile_icon` vaut `level-0`. Un compteur présent doit être un
 entier positif ou nul ; `profile_icon` doit suivre `[a-z0-9][a-z0-9-]{0,63}`.
+
+`idpokefav` est l'index du Pokémon favori dans le Pokédex (`25`, `3-M`,
+`6-M-X`), ou `null` quand aucun n'est choisi ; il suit
+`[a-z0-9][a-z0-9-]{0,15}`. `pokefavshiny` est un booléen qui indique la forme
+chromatique de ce même Pokémon.
 
 Réponse `201 Created` :
 
@@ -184,6 +191,8 @@ compte autorisé).
     "level": 7,
     "total_xp": 1234,
     "profile_icon": "shop-scout-1",
+    "idpokefav": "25",
+    "pokefavshiny": true,
     "daily_played": 12,
     "daily_completed": 10,
     "daily_perfects": 3,
@@ -246,6 +255,8 @@ Suivre deux fois la même personne ne change rien (idempotent).
       "level": 4,
       "total_xp": 500,
       "profile_icon": "challenge-venimous-1",
+      "idpokefav": "25",
+      "pokefavshiny": true,
       "daily_played": 20,
       "daily_completed": 18,
       "daily_perfects": 5,
@@ -278,7 +289,21 @@ répond `404 { "code": "unknown_pseudo" }`.
 
 ---
 
-## 5. Hors périmètre
+## 5. Base de données de test
+
+Le Worker peut exposer une seconde base D1 (`DB_TEST`) pour les essais. Le jeu
+l'active dans **Paramètres › Développeur** (mot de passe demandé à chaque
+activation) et ajoute alors cet en-tête à **toutes** ses requêtes :
+
+```
+X-Pokefeet-Env: test
+```
+
+Le Worker répond `503 { "code": "no_test_db" }` quand l'en-tête est présent
+mais que la liaison `DB_TEST` n'existe pas. Sans l'en-tête, rien ne change :
+la base de production `DB` est utilisée.
+
+## 6. Hors périmètre
 
 - Pas de liste des comptes, pas de recherche publique par pseudo, pas de suppression.
 - Pas de version antérieure exposée : seule la dernière sauvegarde est lue.
@@ -288,7 +313,7 @@ répond `404 { "code": "unknown_pseudo" }`.
 - Aucune authentification : l'UUID est le seul justificatif, pour le profil et
   les amis comme pour les sauvegardes.
 
-## 6. Côté jeu
+## 7. Côté jeu
 
 `js/data/cloud-save.js` :
 

@@ -3,12 +3,17 @@ import { handleFriendsRequest, handleProfileRequest } from './communityService.t
 
 export interface Env {
   DB: D1Database;
+  /** Test database, chosen by the game with the `X-Pokefeet-Env: test` header. */
+  DB_TEST?: D1Database;
 }
+
+/** Header the game sends when "Settings > Developer > use test database" is on. */
+const TEST_DB_HEADER = 'X-Pokefeet-Env';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Pokefeet-Env',
   'Cache-Control': 'no-store',
 };
 
@@ -28,22 +33,33 @@ export default {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
+    // The test database holds disposable data, so the switch needs no secret
+    // on this side: only the binding has to exist.
+    const wantsTestDb = request.headers.get(TEST_DB_HEADER) === 'test';
+    if (wantsTestDb && !env.DB_TEST) {
+      return jsonResponse(
+        { code: 'no_test_db', error: "La base de données de test n'est pas configurée." },
+        503
+      );
+    }
+    const db = wantsTestDb ? env.DB_TEST! : env.DB;
+
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
     try {
       // Each service answers null for a path it does not own.
-      const saveResult = await handleSaveRequest(request, env.DB, path);
+      const saveResult = await handleSaveRequest(request, db, path);
       if (saveResult) {
         return jsonResponse(saveResult.body, saveResult.status);
       }
 
-      const profileResult = await handleProfileRequest(request, env.DB, path);
+      const profileResult = await handleProfileRequest(request, db, path);
       if (profileResult) {
         return jsonResponse(profileResult.body, profileResult.status);
       }
 
-      const friendsResult = await handleFriendsRequest(request, env.DB, path);
+      const friendsResult = await handleFriendsRequest(request, db, path);
       if (friendsResult) {
         return jsonResponse(friendsResult.body, friendsResult.status);
       }

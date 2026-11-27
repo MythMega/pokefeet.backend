@@ -36,6 +36,9 @@ import type { SaveRouteResult } from './saveService.ts';
 /** Identifier shape accepted for a profile icon of `data/profile_icons.json`. */
 export const PROFILE_ICON_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/i;
 
+/** Pokédex index of the favourite Pokémon (`Index` of `data/mons/`). */
+export const POKEFAV_PATTERN = /^[a-z0-9][a-z0-9-]{0,15}$/i;
+
 /** Upper bounds of the counters: a corrupted client cannot write overflow. */
 const LEVEL_MAX = 10000;
 const TOTAL_XP_MAX = 1000000000;
@@ -46,6 +49,10 @@ export interface UserStats {
   level: number;
   total_xp: number;
   profile_icon: string;
+  /** Favourite Pokémon: Pokédex index, or null. */
+  idpokefav: string | null;
+  /** True when the favourite Pokémon is the shiny form. */
+  pokefavshiny: boolean;
   daily_played: number;
   daily_completed: number;
   daily_perfects: number;
@@ -63,12 +70,20 @@ export interface UserStatsRow extends UserStats {
   updated_at: string;
 }
 
+/** The same row as SQLite stores it: booleans are integers. */
+interface UserStatsDbRow extends Omit<UserStatsRow, 'pokefavshiny'> {
+  pokefavshiny: number;
+}
+
 /** A friend as returned by `GET /friends`. */
 export interface FriendSummary extends UserStatsRow {
   pseudo: string;
 }
 
-const COUNTER_FIELDS: Array<[Exclude<keyof UserStats, 'profile_icon'>, number]> = [
+const COUNTER_FIELDS: Array<[
+  Exclude<keyof UserStats, 'profile_icon' | 'idpokefav' | 'pokefavshiny'>,
+  number,
+]> = [
   ['total_xp', TOTAL_XP_MAX],
   ['daily_played', COUNTER_MAX],
   ['daily_completed', COUNTER_MAX],
@@ -86,6 +101,8 @@ const SELECT_FIELDS = [
   'level',
   'total_xp',
   'profile_icon',
+  'idpokefav',
+  'pokefavshiny',
   'daily_played',
   'daily_completed',
   'daily_perfects',
@@ -133,6 +150,8 @@ export function normalizeStats(value: unknown): UserStats | null {
     level: 1,
     total_xp: 0,
     profile_icon: 'level-0',
+    idpokefav: null,
+    pokefavshiny: false,
     daily_played: 0,
     daily_completed: 0,
     daily_perfects: 0,
@@ -165,6 +184,21 @@ export function normalizeStats(value: unknown): UserStats | null {
     stats.profile_icon = icon;
   }
 
+  // `idpokefav` empty or absent means "no favourite"; anything else must be a
+  // Pokédex index such as `25`, `3-M` or `6-M-X`.
+  if (raw.idpokefav !== undefined && raw.idpokefav !== null && raw.idpokefav !== '') {
+    if (typeof raw.idpokefav !== 'string') return null;
+    const favorite = raw.idpokefav.trim();
+    if (!favorite || !POKEFAV_PATTERN.test(favorite)) return null;
+    stats.idpokefav = favorite;
+  }
+
+  if (raw.pokefavshiny !== undefined && raw.pokefavshiny !== null) {
+    const shiny = raw.pokefavshiny;
+    if (typeof shiny !== 'boolean' && shiny !== 0 && shiny !== 1) return null;
+    stats.pokefavshiny = Boolean(shiny);
+  }
+
   return stats;
 }
 
@@ -179,8 +213,9 @@ async function readUserStats(db: D1Database, uuid: string): Promise<UserStatsRow
   const row = await db
     .prepare(`SELECT ${SELECT_FIELDS} FROM userstats WHERE uuid = ?`)
     .bind(uuid)
-    .first<UserStatsRow>();
-  return row ?? null;
+    .first<UserStatsDbRow>();
+  if (!row) return null;
+  return { ...row, pokefavshiny: Boolean(row.pokefavshiny) };
 }
 
 /**
@@ -195,16 +230,18 @@ async function saveUserStats(db: D1Database, uuid: string, stats: UserStats): Pr
   await db
     .prepare(
       `INSERT INTO userstats (
-         uuid, level, total_xp, profile_icon,
+         uuid, level, total_xp, profile_icon, idpokefav, pokefavshiny,
          daily_played, daily_completed, daily_perfects,
          weekly_played, weekly_completed, weekly_perfects,
          marathon_best_score, marathon_best_streak,
          challenges_completed, dex_found, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(uuid) DO UPDATE SET
          level = excluded.level,
          total_xp = excluded.total_xp,
          profile_icon = excluded.profile_icon,
+         idpokefav = excluded.idpokefav,
+         pokefavshiny = excluded.pokefavshiny,
          daily_played = excluded.daily_played,
          daily_completed = excluded.daily_completed,
          daily_perfects = excluded.daily_perfects,
@@ -222,6 +259,8 @@ async function saveUserStats(db: D1Database, uuid: string, stats: UserStats): Pr
       stats.level,
       stats.total_xp,
       stats.profile_icon,
+      stats.idpokefav,
+      stats.pokefavshiny ? 1 : 0,
       stats.daily_played,
       stats.daily_completed,
       stats.daily_perfects,

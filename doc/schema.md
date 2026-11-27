@@ -41,6 +41,8 @@ Une seule ligne par compte : le profil public, mis à jour sur place par
 | `level` | `INTEGER NOT NULL DEFAULT 1` | Niveau courant. |
 | `total_xp` | `INTEGER NOT NULL DEFAULT 0` | XP totale. |
 | `profile_icon` | `TEXT NOT NULL DEFAULT 'level-0'` | Identifiant de `data/profile_icons.json`. |
+| `idpokefav` | `TEXT NULL` | Index du Pokémon favori (`25`, `3-M`, `6-M-X`), `NULL` si aucun. |
+| `pokefavshiny` | `INTEGER NOT NULL DEFAULT 0` | `1` quand le favori est chromatique, `0` sinon. |
 | `daily_played`, `daily_completed`, `daily_perfects` | `INTEGER NOT NULL DEFAULT 0` | Compteurs Daily. |
 | `weekly_played`, `weekly_completed`, `weekly_perfects` | `INTEGER NOT NULL DEFAULT 0` | Compteurs Weekly. |
 | `marathon_best_score`, `marathon_best_streak` | `INTEGER NOT NULL DEFAULT 0` | Records Marathon. |
@@ -50,6 +52,11 @@ Une seule ligne par compte : le profil public, mis à jour sur place par
 
 Aucun texte de sauvegarde n'est stocké ici. Les compteurs sont bornés par le
 Worker (entiers positifs) et par des `CHECK` en base.
+
+Sur une base créée avant l'ajout du Pokémon favori, rejouer
+`05-userstats-pokefav.sql` une seule fois : il ajoute `idpokefav` et
+`pokefavshiny` par `ALTER TABLE` (SQLite n'a pas de `ADD COLUMN IF NOT EXISTS`,
+un second passage échoue sans rien modifier).
 
 ## `friends`
 

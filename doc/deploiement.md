@@ -3,7 +3,10 @@
 ## 1. Base D1
 
 La base existe déjà : `pokefeet-db`, id `84acd706-cc2c-40c7-92f3-693a5217b723`
-(reporté dans `wrangler.toml`). Pour la recréer ailleurs :
+(reporté dans `wrangler.toml`). Une seconde base sert aux essais :
+`pokefeet-db-test`, id `5f092157-5f69-4506-9e64-db4b4048098e`, liée à `DB_TEST`.
+Le jeu la choisit avec l'en-tête `X-Pokefeet-Env: test`. Pour recréer une base
+ailleurs :
 
 ```bash
 npx wrangler d1 create pokefeet-db
@@ -14,11 +17,15 @@ npx wrangler d1 create pokefeet-db
 ## 2. Schéma
 
 ```bash
-npm run db:init:local   # base locale de `wrangler dev`
-npm run db:init         # base distante
+npm run db:init:local        # base locale de `wrangler dev`
+npm run db:init              # base distante
+npm run db:init:test:local   # base de test locale
+npm run db:init:test         # base de test distante
 ```
 
-Les scripts sont idempotents. En cas de doute sur l'état :
+Les scripts sont idempotents. Une base `userstats` créée avant le Pokémon
+favori reçoit ses deux colonnes avec `sql/schema/05-userstats-pokefav.sql`
+(une seule fois, en `--local` comme en `--remote`). En cas de doute sur l'état :
 
 ```bash
 npx wrangler d1 execute pokefeet-db --remote --command \
@@ -50,12 +57,23 @@ curl -s "http://127.0.0.1:8787/saves?uuid=6f9619ff-8b86-4111-b42d-00cf4fc964ff"
 Vérifier aussi le conflit : renvoyer le même pseudo avec un autre UUID doit
 répondre `409 { "code": "pseudo_taken" }`.
 
+Le jeu servi localement pointe automatiquement sur `http://127.0.0.1:8787`
+(voir `API_URL` de `js/data/cloud-save.js`), et les deux bases `DB` et `DB_TEST`
+sont émulates par `.wrangler/`. Pour viser la base de test :
+
+```bash
+curl -s -X POST http://127.0.0.1:8787/profile \
+  -H "Content-Type: application/json" \
+  -H "X-Pokefeet-Env: test" \
+  -d '{"uuid":"6f9619ff-8b86-4111-b42d-00cf4fc964ff","pseudo":"Ash","stats":{"level":7}}'
+```
+
 Profil public et amis :
 
 ```bash
 curl -s -X POST http://127.0.0.1:8787/profile \
   -H "Content-Type: application/json" \
-  -d '{"uuid":"6f9619ff-8b86-4111-b42d-00cf4fc964ff","pseudo":"Ash","stats":{"level":7,"total_xp":1200,"profile_icon":"shop-scout-1","daily_played":12}}'
+  -d '{"uuid":"6f9619ff-8b86-4111-b42d-00cf4fc964ff","pseudo":"Ash","stats":{"level":7,"total_xp":1200,"profile_icon":"shop-scout-1","idpokefav":"25","pokefavshiny":false,"daily_played":12}}'
 
 curl -s "http://127.0.0.1:8787/profile?uuid=6f9619ff-8b86-4111-b42d-00cf4fc964ff"
 
@@ -96,16 +114,17 @@ Noter l'URL `https://pokefeet-backend.<sous-domaine>.workers.dev` affichée.
 
 ## 6. Côté jeu
 
-Dans `projets/pokefeet/js/data/cloud-save.js`, la constante `API_URL` doit pointer
-sur l'URL déployée :
+Dans `projets/pokefeet/js/data/cloud-save.js`, `REMOTE_URL` doit pointer sur
+l'URL déployée ; hors de `localhost`/`127.0.0.1`, c'est elle qui est utilisée :
 
 ```js
-const API_URL = 'https://pokefeet-backend.jordanmorindev.workers.dev';
+const REMOTE_URL = 'https://pokefeet-backend.jordanmorindev.workers.dev';
 ```
 
 Puis, dans le jeu :
 
-1. **Paramètres › Profil** : l'UUID s'affiche, se copie et se régénère.
+1. **Paramètres › Profil** : l'UUID est masqué comme un mot de passe, se montre
+   avec « Voir l'UUID », se copie et se régénère.
 2. **Paramètres › Données › Sauvegarde en ligne** : pseudo + « Envoyer ma
    sauvegarde ». Chaque envoi met aussi le profil à jour ; le bouton
    « Envoyer mon profil » le fait seul.

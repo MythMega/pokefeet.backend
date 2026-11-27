@@ -10,3 +10,11 @@ workers_dev = true
 binding = "DB"
 database_name = "pokefeet-db"
 database_id = "84acd706-cc2c-40c7-92f3-693a5217b723"
+
+# Base de test : le jeu la choisit avec l'en-tête `X-Pokefeet-Env: test`
+# (Paramètres › Développeur). Elle ne contient que des données jetables ;
+# c'est `database_name` qui doit correspondre au nom exact dans Cloudflare.
+[[d1_databases]]
+binding = "DB_TEST"
+database_name = "pokefeet-db-test"
+database_id = "5f092157-5f69-4506-9e64-db4b4048098e"

@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS userstats (
   total_xp INTEGER NOT NULL DEFAULT 0 CHECK (total_xp >= 0),
   profile_icon TEXT NOT NULL DEFAULT 'level-0'
     CHECK (length(profile_icon) BETWEEN 1 AND 64),
+  -- Pokémon favori : index du Pokédex (`25`, `3-M`, `6-M-X`), null si aucun.
+  -- `pokefavshiny` indique la forme chromatique du même Pokémon.
+  idpokefav TEXT
+    CHECK (idpokefav IS NULL OR length(idpokefav) BETWEEN 1 AND 16),
+  pokefavshiny INTEGER NOT NULL DEFAULT 0 CHECK (pokefavshiny IN (0, 1)),
   daily_played INTEGER NOT NULL DEFAULT 0 CHECK (daily_played >= 0),
   daily_completed INTEGER NOT NULL DEFAULT 0 CHECK (daily_completed >= 0),
   daily_perfects INTEGER NOT NULL DEFAULT 0 CHECK (daily_perfects >= 0),
