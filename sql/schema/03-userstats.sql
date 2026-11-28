@@ -35,6 +35,11 @@ CREATE TABLE IF NOT EXISTS userstats (
   weekly_played INTEGER NOT NULL DEFAULT 0 CHECK (weekly_played >= 0),
   weekly_completed INTEGER NOT NULL DEFAULT 0 CHECK (weekly_completed >= 0),
   weekly_perfects INTEGER NOT NULL DEFAULT 0 CHECK (weekly_perfects >= 0),
+  -- Weekly Match public : matchs terminés, Pokémon trouvés et records.
+  match_played INTEGER NOT NULL DEFAULT 0 CHECK (match_played >= 0),
+  match_found INTEGER NOT NULL DEFAULT 0 CHECK (match_found >= 0),
+  match_best_round INTEGER NOT NULL DEFAULT 0 CHECK (match_best_round >= 0),
+  match_best_score INTEGER NOT NULL DEFAULT 0 CHECK (match_best_score >= 0),
   marathon_best_score INTEGER NOT NULL DEFAULT 0 CHECK (marathon_best_score >= 0),
   marathon_best_streak INTEGER NOT NULL DEFAULT 0 CHECK (marathon_best_streak >= 0),
   challenges_completed INTEGER NOT NULL DEFAULT 0 CHECK (challenges_completed >= 0),

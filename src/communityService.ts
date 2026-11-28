@@ -59,6 +59,10 @@ export interface UserStats {
   weekly_played: number;
   weekly_completed: number;
   weekly_perfects: number;
+  match_played: number;
+  match_found: number;
+  match_best_round: number;
+  match_best_score: number;
   marathon_best_score: number;
   marathon_best_streak: number;
   challenges_completed: number;
@@ -91,6 +95,10 @@ const COUNTER_FIELDS: Array<[
   ['weekly_played', COUNTER_MAX],
   ['weekly_completed', COUNTER_MAX],
   ['weekly_perfects', COUNTER_MAX],
+  ['match_played', COUNTER_MAX],
+  ['match_found', COUNTER_MAX],
+  ['match_best_round', COUNTER_MAX],
+  ['match_best_score', COUNTER_MAX],
   ['marathon_best_score', COUNTER_MAX],
   ['marathon_best_streak', COUNTER_MAX],
   ['challenges_completed', COUNTER_MAX],
@@ -109,6 +117,10 @@ const SELECT_FIELDS = [
   'weekly_played',
   'weekly_completed',
   'weekly_perfects',
+  'match_played',
+  'match_found',
+  'match_best_round',
+  'match_best_score',
   'marathon_best_score',
   'marathon_best_streak',
   'challenges_completed',
@@ -158,6 +170,10 @@ export function normalizeStats(value: unknown): UserStats | null {
     weekly_played: 0,
     weekly_completed: 0,
     weekly_perfects: 0,
+    match_played: 0,
+    match_found: 0,
+    match_best_round: 0,
+    match_best_score: 0,
     marathon_best_score: 0,
     marathon_best_streak: 0,
     challenges_completed: 0,
@@ -233,9 +249,10 @@ async function saveUserStats(db: D1Database, uuid: string, stats: UserStats): Pr
          uuid, level, total_xp, profile_icon, idpokefav, pokefavshiny,
          daily_played, daily_completed, daily_perfects,
          weekly_played, weekly_completed, weekly_perfects,
+         match_played, match_found, match_best_round, match_best_score,
          marathon_best_score, marathon_best_streak,
          challenges_completed, dex_found, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(uuid) DO UPDATE SET
          level = excluded.level,
          total_xp = excluded.total_xp,
@@ -248,6 +265,10 @@ async function saveUserStats(db: D1Database, uuid: string, stats: UserStats): Pr
          weekly_played = excluded.weekly_played,
          weekly_completed = excluded.weekly_completed,
          weekly_perfects = excluded.weekly_perfects,
+         match_played = excluded.match_played,
+         match_found = excluded.match_found,
+         match_best_round = excluded.match_best_round,
+         match_best_score = excluded.match_best_score,
          marathon_best_score = excluded.marathon_best_score,
          marathon_best_streak = excluded.marathon_best_streak,
          challenges_completed = excluded.challenges_completed,
@@ -267,6 +288,10 @@ async function saveUserStats(db: D1Database, uuid: string, stats: UserStats): Pr
       stats.weekly_played,
       stats.weekly_completed,
       stats.weekly_perfects,
+      stats.match_played,
+      stats.match_found,
+      stats.match_best_round,
+      stats.match_best_score,
       stats.marathon_best_score,
       stats.marathon_best_streak,
       stats.challenges_completed,

@@ -1,9 +1,9 @@
 # Schéma D1
 
-Quatre tables, dans `sql/schema/`. Les scripts sont idempotents
+Cinq tables, dans `sql/schema/`. Les scripts sont idempotents
 (`IF NOT EXISTS`) : les rejouer ne perd aucune donnée. Appliquer
 `01-accounts.sql` avant les autres (clé étrangère), `02-saves.sql`,
-`03-userstats.sql` puis `04-friends.sql`.
+`03-userstats.sql`, `04-friends.sql` puis `06-weekly-match.sql`.
 
 ## `accounts`
 
@@ -110,3 +110,24 @@ SELECT lower(pseudo), COUNT(*) FROM accounts GROUP BY lower(pseudo) HAVING COUNT
 -- Vérifier qu'aucun compte ne se suit lui-même (doit renvoyer 0 ligne)
 SELECT * FROM friends WHERE follower_uuid = followee_uuid;
 ```
+
+## `weekly_match_scores`
+
+Scores du Weekly Match public, une ligne par compte, semaine et round.
+
+| Colonne | Type | Rôle |
+| --- | --- | --- |
+| `uuid` | `TEXT NOT NULL` | Joueur, `REFERENCES accounts(uuid) ON DELETE CASCADE`. |
+| `week_start` | `TEXT NOT NULL` | Lundi du match (`2026-11-23`). |
+| `round_index` | `INTEGER NOT NULL` | Round 0 à 99. |
+| `time_left` | `REAL NOT NULL` | Secondes restantes à la trouvaille (`0` si temps écoulé). |
+| `score_cents` | `INTEGER NOT NULL` | Score en centièmes (`secondes × points/seconde`). |
+| `created_at` | `TEXT NOT NULL` | Heure serveur du dernier envoi du round. |
+
+Clé primaire `(uuid, week_start, round_index)` : rejouer un round le met à jour,
+et le Worker conserve le meilleur score. Index `idx_weekly_match_week` sur
+`(week_start, uuid)` pour le scoreboard.
+
+`06-weekly-match.sql` crée cette table (idempotent). `07-userstats-match.sql`
+ajoute les quatre colonnes `match_*` aux bases existantes ; une base neuve les
+reçoit de `03-userstats.sql`.

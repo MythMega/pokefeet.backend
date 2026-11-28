@@ -336,3 +336,66 @@ l'envoi ; il est recopié dans `pk_pseudo` après un succès. L'UUID affiché da
 `js/data/profile-summary.js` produit le résumé `userstats` ; il ne lit jamais
 le fichier de sauvegarde, seulement les compteurs locaux (IndexedDB, cookies).
 Les erreurs sont montrées dans la popup `PokefeetModal` du jeu.
+
+---
+
+## Weekly Match
+
+Le **Weekly Match** est la liste weekly (20 Pokémon, seed `match-<lundi>`) jouée
+contre la montre. Le score d'un round vaut `secondes restantes × points par
+seconde` (1,25 par défaut) ; le jeu envoie les valeurs, le Worker les borne.
+
+### `POST /matches/weekly` — enregistrer des rounds
+
+```json
+{
+  "uuid": "6f9619ff-8b86-4111-b42d-00cf4fc964ff",
+  "week": "2026-11-23",
+  "rounds": [
+    { "index": 0, "timeLeft": 97.4, "score": 121.75 },
+    { "index": 1, "timeLeft": 0, "score": 0 }
+  ]
+}
+```
+
+- `week` est le **lundi** de la semaine (`AAAA-MM-JJ`).
+- `rounds` : 1 à 100 entrées, `index` entier 0–99 unique, `timeLeft` 0–3600,
+  `score` 0–10000. Les scores sont stockés en centièmes.
+- Le compte doit avoir publié son profil (`userstats`), sinon `403
+  code: "no_profile"`.
+- Rejouer un round ne fait que relever son score.
+
+Réponse `201` : `{ "week": "2026-11-23", "saved": 2 }`.
+
+### `GET /matches/weekly?week=<lundi>&uuid=<uuid>` — scoreboard
+
+```json
+{
+  "week": "2026-11-23",
+  "entries": [
+    { "pseudo": "Ash", "total": 225, "best_round": 125, "rounds": 2 }
+  ],
+  "you": { "pseudo": "Ash", "total": 225, "best_round": 125, "rounds": 2 }
+}
+```
+
+`uuid` est optionnel : il ne sert qu'à renvoyer la ligne du joueur dans `you`.
+Aucun UUID n'est renvoyé. Sans profil publié, `POST` répond `403` ; la lecture
+du scoreboard reste publique.
+
+### Compteurs `userstats`
+
+`match_played`, `match_found`, `match_best_round` et `match_best_score` sont
+envoyés avec le résumé du profil (`POST /profile`) et visibles dans le détail
+d'un ami.
+
+### Erreurs
+
+| Code | Cas |
+| --- | --- |
+| `400` | `uuid` invalide, `week` qui n'est pas un lundi, `rounds` invalide |
+| `403` | `code: "no_profile"` — profil public non publié |
+| `404` | route `/matches/...` autre que `/matches/weekly` |
+| `405` | méthode autre que `GET`/`POST` |
+
+Le jeu appelle ces routes depuis `js/data/cloud-match.js`.

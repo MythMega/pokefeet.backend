@@ -1,5 +1,6 @@
 import { handleSaveRequest } from './saveService.ts';
 import { handleFriendsRequest, handleProfileRequest } from './communityService.ts';
+import { handleMatchRequest } from './matchService.ts';
 
 export interface Env {
   DB: D1Database;
@@ -62,6 +63,11 @@ export default {
       const friendsResult = await handleFriendsRequest(request, db, path);
       if (friendsResult) {
         return jsonResponse(friendsResult.body, friendsResult.status);
+      }
+
+      const matchResult = await handleMatchRequest(request, db, path);
+      if (matchResult) {
+        return jsonResponse(matchResult.body, matchResult.status);
       }
 
       return jsonResponse({ error: 'Route introuvable.' }, 404);
