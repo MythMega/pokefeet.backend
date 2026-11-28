@@ -1,6 +1,7 @@
 import { handleSaveRequest } from './saveService.ts';
 import { handleFriendsRequest, handleProfileRequest } from './communityService.ts';
 import { handleMatchRequest } from './matchService.ts';
+import { handleCustomMatchRequest } from './customMatchService.ts';
 
 export interface Env {
   DB: D1Database;
@@ -63,6 +64,13 @@ export default {
       const friendsResult = await handleFriendsRequest(request, db, path);
       if (friendsResult) {
         return jsonResponse(friendsResult.body, friendsResult.status);
+      }
+
+      // Les matchs privés répondent avant le Weekly Match, qui possède tout
+      // autre chemin sous `/matches`.
+      const customMatchResult = await handleCustomMatchRequest(request, db, path);
+      if (customMatchResult) {
+        return jsonResponse(customMatchResult.body, customMatchResult.status);
       }
 
       const matchResult = await handleMatchRequest(request, db, path);

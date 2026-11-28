@@ -395,7 +395,99 @@ d'un ami.
 | --- | --- |
 | `400` | `uuid` invalide, `week` qui n'est pas un lundi, `rounds` invalide |
 | `403` | `code: "no_profile"` — profil public non publié |
-| `404` | route `/matches/...` autre que `/matches/weekly` |
+| `404` | route `/matches/...` inconnue |
 | `405` | méthode autre que `GET`/`POST` |
 
 Le jeu appelle ces routes depuis `js/data/cloud-match.js`.
+
+---
+
+## Match privé
+
+Un **match privé** rejoue les règles du Weekly Match (même chronomètre, même
+barème, mêmes pénalités) sur une liste créée par un joueur : 1 à 50 Pokémon,
+tirés au hasard ou choisis un par un dans l'ordre de jeu. Il est partagé par un
+code de 12 caractères (alphabet sans `0`, `1`, `I` ni `O`) et ferme tout seul
+après une durée choisie entre 1 heure et 7 jours.
+
+### `POST /matches/custom` — créer un match
+
+```json
+{
+  "uuid": "6f9619ff-8b86-4111-b42d-00cf4fc964ff",
+  "mode": "defined",
+  "pokemons": ["25", "6", "3-M"],
+  "hours": 24
+}
+```
+
+- `mode` : `random` (liste tirée par le jeu) ou `defined` (liste choisie).
+- `pokemons` : 1 à 50 identifiants `Index` distincts, dans l'ordre de jeu ; le
+  Worker ne les valide pas contre un Pokédex.
+- `hours` : entier de 1 à 168 ; `ends_at` vaut `starts_at + hours`.
+- Le compte doit avoir publié son profil (`403 code: "no_profile"`).
+
+Réponse `201` :
+
+```json
+{
+  "code": "E9HFQ9QSH9G9",
+  "mode": "defined",
+  "pokemon_count": 3,
+  "starts_at": "2026-11-28T19:30:15.000Z",
+  "ends_at": "2026-11-29T19:30:15.000Z"
+}
+```
+
+Le code est tiré aléatoirement puis réessayé en cas de collision : deux matchs
+ne partagent jamais un code. Sans code libre après cinq essais, la réponse est
+`503 code: "no_code"`.
+
+### `GET /matches/custom/<code>?uuid=<uuid>` — match et scoreboard
+
+```json
+{
+  "code": "E9HFQ9QSH9G9",
+  "mode": "defined",
+  "pokemons": ["25", "6", "3-M"],
+  "pokemon_count": 3,
+  "initiator": "Ash",
+  "starts_at": "2026-11-28T19:30:15.000Z",
+  "ends_at": "2026-11-29T19:30:15.000Z",
+  "ended": false,
+  "entries": [{ "pseudo": "Ash", "score": 225, "found": 2 }],
+  "you": null
+}
+```
+
+`ended` est calculé à la lecture. Un match terminé reste lisible : seul son
+scoreboard répond encore. Aucun UUID n'est renvoyé, seulement le pseudo du
+créateur et ceux des joueurs.
+
+### `POST /matches/custom/<code>` — enregistrer un résultat
+
+```json
+{ "uuid": "6f9619ff-8b86-4111-b42d-00cf4fc964ff", "score": 1470.11, "found": 10 }
+```
+
+- Un seul résultat par joueur et par match.
+- `found` ne peut pas dépasser `pokemon_count`.
+- Match fermé : `410 code: "match_over"`.
+- Profil non publié : `403 code: "no_profile"`.
+- Rejouer ne fait que relever le score ; le nombre de trouvés suit le meilleur
+  score.
+
+Réponse `201` : `{ "code": "…", "score": 1470.11, "found": 10, "saved": true }`.
+
+### Erreurs
+
+| Code | Cas |
+| --- | --- |
+| `400` | code, `mode`, `pokemons`, `hours`, `score` ou `found` invalide |
+| `403` | `code: "no_profile"` — profil public non publié |
+| `404` | `code: "match_not_found"` — code inconnu |
+| `405` | méthode autre que `GET`/`POST` |
+| `410` | `code: "match_over"` — match fermé |
+| `503` | `code: "no_code"` — aucun code libre trouvé |
+
+Le jeu appelle ces routes depuis `js/data/cloud-match.js` (page `match.html`).
