@@ -1,26 +1,40 @@
 /**
  * Private Match (match privé) - Pokefeet backend.
  *
- * A private match is a list of 1 to 50 Pokémon chosen when the match is
- * created (random or Pokémon by Pokémon) and shared as a 12-character code.
+ * A private match is a list of 1 to 50 Pokémon - drawn by the Worker or chosen
+ * Pokémon by Pokémon - shared as a 12-character code.
  * It plays exactly like the Weekly Match - same timer, same scoring, hints
  * costing time - but only the people who have the code can join it, and it
  * closes on its own after a duration picked between 1 hour and 7 days.
  *
  * ROUTES (`/matches/custom`)
- *   `POST /matches/custom` with `{ uuid, mode, pokemons: [id], hours }` creates
- *   the match. The account must have published its public profile: the
- *   scoreboard shows its pseudo, so `403 code: "no_profile"` answers otherwise.
- *   The Worker stores the creation date and the end date (now + hours) and
- *   answers a code unique across the table.
+ *   `POST /matches/custom` with `{ uuid, mode, hours }` creates the match. The
+ *   account must have published its public profile: the scoreboard shows its
+ *   pseudo, so `403 code: "no_profile"` answers otherwise. The Worker stores
+ *   the creation date and the end date (now + hours) and answers a code unique
+ *   across the table.
  *
- *   `GET /matches/custom/:code?uuid=` returns the match (mode, Pokémon order,
- *   dates, creator pseudo), the scoreboard of every player and, when `uuid` is
- *   given, the caller's own line. No UUID is ever returned.
+ *   `mode: "random"` sends the catalogue (`pool`) and the wanted size
+ *   (`count`): the Worker draws the list itself, so the creator's browser never
+ *   knows it. `mode: "defined"` sends the list it picked (`pokemons`); its
+ *   creator organises the match but cannot play it, for the same reason.
+ *
+ *   `GET /matches/custom/:code?uuid=` returns the match (mode, size, dates,
+ *   creator pseudo), the scoreboard of every player and, when `uuid` is given,
+ *   the caller's own line. The list is never part of the answer: it is
+ *   released by `start` only. No UUID is ever returned.
+ *
+ *   `POST /matches/custom/:code/start` with `{ uuid }` answers the ordered
+ *   list to a player starting a run - the only moment it is disclosed.
  *
  *   `POST /matches/custom/:code` with `{ uuid, score, found }` saves one
- *   player's result once, at the end of their run. A finished match answers
- *   `410 code: "match_over"`; replaying only ever raises the stored score.
+ *   player's result once, at the end of their run. The creator of a `defined`
+ *   match cannot play it (`403 code: "creator_cannot_play"`): they already
+ *   know the list. A finished match answers `410 code: "match_over"`;
+ *   replaying only ever raises the stored score.
+ *
+ *   `purgeExpiredMatches` deletes the matches closed for more than
+ *   `RETENTION_DAYS` days; the daily cron trigger calls it for both databases.
  *
  * The game owns the playing rules (timer, points per second, penalties) in
  * `settings/config.json`; the Worker only bounds what it receives and never
@@ -34,6 +48,9 @@ import type { SaveRouteResult } from './saveService.ts';
 /** A match holds at most 50 Pokémon. */
 export const MAX_POKEMONS = 50;
 
+/** Largest catalogue a `random` match may draw from (the whole game). */
+export const MAX_POOL = 5000;
+
 /** Smallest and largest accepted validity, in hours (1 hour to 7 days). */
 export const MIN_DURATION_HOURS = 1;
 export const MAX_DURATION_HOURS = 168;
@@ -43,6 +60,12 @@ export const MAX_PLAY_SCORE = 100000;
 
 /** Length of the share code, in characters. */
 export const CODE_LENGTH = 12;
+
+/**
+ * A closed match is kept this many days, so its scoreboard stays readable for
+ * a while, then the scheduled cleanup deletes it (and its results).
+ */
+export const RETENTION_DAYS = 30;
 
 /**
  * Alphabet of the code: digits and letters that cannot be confused when read
@@ -70,11 +93,19 @@ interface CustomMatchRow {
   code: string;
   uuid: string;
   mode: string;
-  pokemon_ids: string;
   pokemon_count: number;
   starts_at: string;
   ends_at: string;
   initiator: string | null;
+}
+
+/** Row the start and result routes need to let a player play. */
+interface CustomMatchPlayRow {
+  uuid: string;
+  mode: string;
+  pokemon_ids: string;
+  pokemon_count: number;
+  ends_at: string;
 }
 
 /** Row read by the scoreboard query. */
@@ -125,17 +156,18 @@ export function normalizeMode(value: unknown): string | null {
 }
 
 /**
- * Reads the Pokémon list of a match.
+ * Reads a list of Pokémon identifiers.
  *
- * Identifiers are the `Index` values of the game (`25`, `3-M`), kept in
- * playing order. The Worker never checks them against a Pokédex: it only
- * requires 1 to 50 non-empty, distinct identifiers.
+ * Identifiers are the `Index` values of the game (`25`, `3-M`), kept in the
+ * order they arrive. The Worker never checks them against a Pokédex: it only
+ * requires non-empty, distinct identifiers, `max` at most.
  *
- * @param {unknown} value - `pokemons` field of the body.
+ * @param {unknown} value - Raw list.
+ * @param {number} max - Largest accepted length.
  * @returns {string[]|null} The identifiers, or null when invalid.
  */
-export function normalizePokemons(value: unknown): string[] | null {
-  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_POKEMONS) return null;
+function readIds(value: unknown, max: number): string[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > max) return null;
   const ids: string[] = [];
   const seen = new Set<string>();
   for (const raw of value) {
@@ -148,6 +180,79 @@ export function normalizePokemons(value: unknown): string[] | null {
     ids.push(id);
   }
   return ids;
+}
+
+/**
+ * Reads the list of a `defined` match, in playing order.
+ *
+ * @param {unknown} value - `pokemons` field of the body.
+ * @returns {string[]|null} The identifiers, or null when invalid.
+ */
+export function normalizePokemons(value: unknown): string[] | null {
+  return readIds(value, MAX_POKEMONS);
+}
+
+/**
+ * Reads the catalogue a `random` match draws from.
+ *
+ * @param {unknown} value - `pool` field of the body.
+ * @returns {string[]|null} The identifiers, or null when invalid.
+ */
+export function normalizePool(value: unknown): string[] | null {
+  return readIds(value, MAX_POOL);
+}
+
+/**
+ * Reads how many Pokémon a `random` match holds.
+ *
+ * @param {unknown} value - `count` field of the body.
+ * @param {number} poolSize - Length of the received catalogue.
+ * @returns {number|null} The count, or null when out of range.
+ */
+export function normalizeCount(value: unknown, poolSize: number): number | null {
+  const count = readNumber(value, 1, Math.min(MAX_POKEMONS, poolSize));
+  if (count === null || !Number.isInteger(count)) return null;
+  return count;
+}
+
+/**
+ * Draws `count` distinct identifiers from `pool`, in playing order.
+ *
+ * The draw uses `crypto.getRandomValues` (Fisher-Yates with rejection
+ * sampling), so the browser that sent the catalogue cannot predict it: it
+ * learns the list only when it starts a run.
+ *
+ * @param {string[]} pool - Catalogue to draw from.
+ * @param {number} count - How many Pokémon the match holds.
+ * @returns {string[]} The drawn identifiers, in playing order.
+ */
+export function drawPokemons(pool: string[], count: number): string[] {
+  const copy = pool.slice();
+  const total = Math.min(count, copy.length);
+  for (let i = 0; i < total; i++) {
+    const j = i + randomBelow(copy.length - i);
+    const swap = copy[i];
+    copy[i] = copy[j];
+    copy[j] = swap;
+  }
+  return copy.slice(0, total);
+}
+
+/**
+ * Uniform random integer below `bound`.
+ *
+ * @param {number} bound - Exclusive upper bound.
+ * @returns {number} A number from 0 to `bound - 1`.
+ */
+function randomBelow(bound: number): number {
+  const bytes = new Uint32Array(1);
+  const limit = Math.floor(0x100000000 / bound) * bound;
+  let value = 0;
+  do {
+    crypto.getRandomValues(bytes);
+    value = bytes[0];
+  } while (value >= limit);
+  return value % bound;
 }
 
 /**
@@ -219,6 +324,51 @@ async function readBody(request: Request): Promise<Record<string, unknown> | nul
   }
 }
 
+/** 404 answer shared by the routes that take a code. */
+function matchNotFound(): SaveRouteResult {
+  return {
+    status: 404,
+    body: { code: 'match_not_found', error: 'Ce match privé n’existe pas ou a été supprimé.' },
+  };
+}
+
+/** 410 answer: a closed match keeps its scoreboard readable. */
+function matchOver(): SaveRouteResult {
+  return {
+    status: 410,
+    body: { code: 'match_over', error: 'Ce match privé est terminé : son scoreboard reste lisible.' },
+  };
+}
+
+/** 403 answer: the creator of a defined match already knows the list. */
+function creatorBlocked(): SaveRouteResult {
+  return {
+    status: 403,
+    body: {
+      code: 'creator_cannot_play',
+      error: 'Le créateur d’un match défini ne peut pas y participer : partagez son code.',
+    },
+  };
+}
+
+/**
+ * Reads the match a player is about to play or to score.
+ *
+ * @param {D1Database} db - D1 binding.
+ * @param {string} code - Match code.
+ * @returns {Promise<CustomMatchPlayRow|null>} The match, or null when unknown.
+ */
+async function findMatch(db: D1Database, code: string): Promise<CustomMatchPlayRow | null> {
+  return db
+    .prepare(
+      `SELECT uuid AS uuid, mode AS mode, pokemon_ids AS pokemon_ids,
+              pokemon_count AS pokemon_count, ends_at AS ends_at
+         FROM custom_match WHERE code = ?`
+    )
+    .bind(code)
+    .first<CustomMatchPlayRow>();
+}
+
 /**
  * Finds a code that no match uses yet and inserts the match with it.
  *
@@ -270,7 +420,6 @@ async function insertMatch(
 async function createMatch(db: D1Database, body: Record<string, unknown>): Promise<SaveRouteResult> {
   const uuid = normalizeUuid(body.uuid);
   const mode = normalizeMode(body.mode);
-  const pokemons = normalizePokemons(body.pokemons);
   const hours = normalizeHours(body.hours);
 
   if (!uuid) {
@@ -282,15 +431,6 @@ async function createMatch(db: D1Database, body: Record<string, unknown>): Promi
       body: { code: 'invalid_mode', error: "Le champ 'mode' doit valoir 'random' ou 'defined'." },
     };
   }
-  if (!pokemons) {
-    return {
-      status: 400,
-      body: {
-        code: 'invalid_pokemons',
-        error: `Le champ 'pokemons' doit lister 1 à ${MAX_POKEMONS} identifiants distincts.`,
-      },
-    };
-  }
   if (hours === null) {
     return {
       status: 400,
@@ -299,6 +439,35 @@ async function createMatch(db: D1Database, body: Record<string, unknown>): Promi
         error: `Le champ 'hours' doit être un entier entre ${MIN_DURATION_HOURS} et ${MAX_DURATION_HOURS}.`,
       },
     };
+  }
+
+  let pokemons: string[];
+  if (mode === 'random') {
+    // Le jeu envoie le catalogue, jamais la liste : le tirage se fait ici.
+    const pool = normalizePool(body.pool);
+    const count = normalizeCount(body.count, pool ? pool.length : 0);
+    if (!pool || count === null) {
+      return {
+        status: 400,
+        body: {
+          code: 'invalid_pool',
+          error: `Le champ 'pool' doit lister 1 à ${MAX_POOL} identifiants distincts et 'count' un entier entre 1 et ${MAX_POKEMONS}.`,
+        },
+      };
+    }
+    pokemons = drawPokemons(pool, count);
+  } else {
+    const chosen = normalizePokemons(body.pokemons);
+    if (!chosen) {
+      return {
+        status: 400,
+        body: {
+          code: 'invalid_pokemons',
+          error: `Le champ 'pokemons' doit lister 1 à ${MAX_POKEMONS} identifiants distincts.`,
+        },
+      };
+    }
+    pokemons = chosen;
   }
 
   const profile = await db
@@ -396,7 +565,7 @@ async function readMatch(
   const match = await db
     .prepare(
       `SELECT c.code AS code, c.uuid AS uuid, c.mode AS mode,
-              c.pokemon_ids AS pokemon_ids, c.pokemon_count AS pokemon_count,
+              c.pokemon_count AS pokemon_count,
               c.starts_at AS starts_at, c.ends_at AS ends_at,
               a.pseudo AS initiator
          FROM custom_match c
@@ -406,12 +575,7 @@ async function readMatch(
     .bind(code)
     .first<CustomMatchRow>();
 
-  if (!match) {
-    return {
-      status: 404,
-      body: { code: 'match_not_found', error: 'Ce match privé n’existe pas ou a été supprimé.' },
-    };
-  }
+  if (!match) return matchNotFound();
 
   const board = await readBoard(db, code, uuid);
   return {
@@ -419,14 +583,64 @@ async function readMatch(
     body: {
       code: match.code,
       mode: match.mode,
-      pokemons: String(match.pokemon_ids).split(',').filter(Boolean),
       pokemon_count: Number(match.pokemon_count),
       initiator: match.initiator || '',
       starts_at: isoDateTime(match.starts_at),
       ends_at: isoDateTime(match.ends_at),
       ended: sqlTime(match.ends_at) <= Date.now(),
+      created_by_you: Boolean(uuid && uuid === match.uuid),
       entries: board.entries,
       you: board.you,
+    },
+  };
+}
+
+/**
+ * `POST /matches/custom/:code/start` - releases the list to a player.
+ *
+ * The list is kept out of every other answer, so nobody - the creator of a
+ * `random` match included - can read it before starting a run.
+ *
+ * @param {D1Database} db - D1 binding.
+ * @param {string} code - Match code.
+ * @param {Record<string, unknown>} body - Request body.
+ * @returns {Promise<SaveRouteResult>} The result.
+ */
+async function startMatch(
+  db: D1Database,
+  code: string,
+  body: Record<string, unknown>
+): Promise<SaveRouteResult> {
+  const uuid = normalizeUuid(body.uuid);
+  if (!uuid) {
+    return { status: 400, body: { error: "Le champ 'uuid' doit être un UUID v4 valide." } };
+  }
+
+  const match = await findMatch(db, code);
+  if (!match) return matchNotFound();
+  if (sqlTime(match.ends_at) <= Date.now()) return matchOver();
+  if (match.mode === 'defined' && match.uuid === uuid) return creatorBlocked();
+
+  const profile = await db
+    .prepare('SELECT uuid FROM userstats WHERE uuid = ?')
+    .bind(uuid)
+    .first<{ uuid: string }>();
+  if (!profile) {
+    return {
+      status: 403,
+      body: {
+        code: 'no_profile',
+        error: "Envoyez votre profil en ligne avant de jouer un match privé.",
+      },
+    };
+  }
+
+  return {
+    status: 200,
+    body: {
+      code,
+      pokemon_count: Number(match.pokemon_count),
+      pokemons: String(match.pokemon_ids).split(',').filter(Boolean),
     },
   };
 }
@@ -464,25 +678,12 @@ async function savePlay(
     };
   }
 
-  const match = await db
-    .prepare(
-      `SELECT pokemon_count AS pokemon_count, ends_at AS ends_at
-         FROM custom_match WHERE code = ?`
-    )
-    .bind(code)
-    .first<{ pokemon_count: number; ends_at: string }>();
-  if (!match) {
-    return {
-      status: 404,
-      body: { code: 'match_not_found', error: 'Ce match privé n’existe pas ou a été supprimé.' },
-    };
-  }
-  if (sqlTime(match.ends_at) <= Date.now()) {
-    return {
-      status: 410,
-      body: { code: 'match_over', error: 'Ce match privé est terminé : son scoreboard reste lisible.' },
-    };
-  }
+  const match = await findMatch(db, code);
+  if (!match) return matchNotFound();
+  if (sqlTime(match.ends_at) <= Date.now()) return matchOver();
+  // Le créateur d'un match défini connaît la liste : il organise le match mais
+  // ne peut pas y participer.
+  if (match.mode === 'defined' && match.uuid === uuid) return creatorBlocked();
   if (found > Number(match.pokemon_count)) {
     return {
       status: 400,
@@ -526,6 +727,26 @@ async function savePlay(
 }
 
 /**
+ * Deletes the matches closed for more than `RETENTION_DAYS` days, and their
+ * results. Called by the daily cron trigger, so the tables do not grow with
+ * matches nobody can play any more. The results are removed first: the
+ * cleanup stays correct even if foreign keys are not enforced.
+ *
+ * @param {D1Database} db - D1 binding.
+ * @returns {Promise<number>} Number of deleted matches.
+ */
+export async function purgeExpiredMatches(db: D1Database): Promise<number> {
+  const limit = `datetime('now', '-${RETENTION_DAYS} days')`;
+  await db
+    .prepare(`DELETE FROM custom_match_play WHERE code IN (SELECT code FROM custom_match WHERE ends_at < ${limit})`)
+    .run();
+  const result = await db
+    .prepare(`DELETE FROM custom_match WHERE ends_at < ${limit}`)
+    .run();
+  return Number(result.meta?.changes ?? 0);
+}
+
+/**
  * Answers the `/matches/custom` routes.
  *
  * @param {Request} request - Incoming request.
@@ -550,12 +771,26 @@ export async function handleCustomMatchRequest(
     return createMatch(db, body);
   }
 
-  const code = normalizeCode(path.slice(prefix.length + 1));
+  const segments = path.slice(prefix.length + 1).split('/');
+  const code = normalizeCode(segments[0]);
   if (!code) {
     return {
       status: 400,
       body: { code: 'invalid_code', error: 'Le code d’un match privé fait 12 caractères.' },
     };
+  }
+  const action = segments[1];
+  if (segments.length > 2 || (action !== undefined && action !== 'start')) {
+    return { status: 404, body: { error: 'Route introuvable.' } };
+  }
+
+  if (action === 'start') {
+    if (request.method !== 'POST') {
+      return { status: 405, body: { error: 'Méthode non autorisée.' } };
+    }
+    const body = await readBody(request);
+    if (!body) return { status: 400, body: { error: 'JSON invalide.' } };
+    return startMatch(db, code, body);
   }
 
   if (request.method === 'GET') return readMatch(request, db, code);

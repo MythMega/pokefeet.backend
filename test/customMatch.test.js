@@ -5,7 +5,9 @@
  * never reused, a match holds 1 to 50 distinct Pokémon, validity goes from 1
  * hour to 7 days, only a published profile can create or play, a finished
  * match refuses new results but keeps its scoreboard readable, and replaying
- * only ever raises a score. No UUID is ever returned.
+ * only ever raises a score. No UUID is ever returned, and the list of a random
+ * match is drawn by the Worker and released only when a run starts, so its
+ * creator cannot read it in advance.
  *
  * Run with `npm test`.
  */
@@ -14,11 +16,16 @@ import assert from 'node:assert/strict';
 
 import worker from '../src/index.ts';
 import {
+  RETENTION_DAYS,
+  drawPokemons,
   handleCustomMatchRequest,
   normalizeCode,
+  normalizeCount,
   normalizeHours,
   normalizeMode,
   normalizePokemons,
+  normalizePool,
+  purgeExpiredMatches,
 } from '../src/customMatchService.ts';
 
 const UUID = '6f9619ff-8b86-4111-b42d-00cf4fc964ff';
@@ -41,6 +48,18 @@ function fakeDb(seed = {}) {
   const plays = new Map();
   for (const row of seed.plays || []) plays.set(`${row.code}|${row.uuid}`, { ...row });
 
+  /** Milliseconds of a `YYYY-MM-DD HH:MM:SS` UTC date. */
+  function sqlMs(value) {
+    const time = Date.parse(String(value).replace(' ', 'T') + 'Z');
+    return Number.isFinite(time) ? time : 0;
+  }
+
+  /** Codes of the matches closed for more than the retention period. */
+  function tooOld() {
+    const cutoff = Date.now() - RETENTION_DAYS * 86400000;
+    return new Set([...matches.values()].filter((row) => sqlMs(row.ends_at) < cutoff).map((row) => row.code));
+  }
+
   function prepare(sql) {
     let values = [];
     const statement = {
@@ -58,9 +77,17 @@ function fakeDb(seed = {}) {
           const account = accounts.get(match.uuid);
           return { ...match, initiator: account ? account.pseudo : null };
         }
-        if (/SELECT pokemon_count AS pokemon_count/.test(sql)) {
+        if (/SELECT uuid AS uuid, mode AS mode/.test(sql)) {
           const match = matches.get(values[0]);
-          return match ? { pokemon_count: match.pokemon_count, ends_at: match.ends_at } : null;
+          return match
+            ? {
+              uuid: match.uuid,
+              mode: match.mode,
+              pokemon_ids: match.pokemon_ids,
+              pokemon_count: match.pokemon_count,
+              ends_at: match.ends_at,
+            }
+            : null;
         }
         return null;
       },
@@ -80,6 +107,25 @@ function fakeDb(seed = {}) {
             ends_at: endsAt,
           });
           return { success: true, meta: { changes: 1 } };
+        }
+        if (/DELETE FROM custom_match_play WHERE code IN/.test(sql)) {
+          const old = tooOld();
+          let removed = 0;
+          for (const [key, row] of [...plays]) {
+            if (old.has(row.code)) {
+              plays.delete(key);
+              removed++;
+            }
+          }
+          return { success: true, meta: { changes: removed } };
+        }
+        if (/DELETE FROM custom_match WHERE ends_at </.test(sql)) {
+          const old = tooOld();
+          let removed = 0;
+          for (const code of old) {
+            if (matches.delete(code)) removed++;
+          }
+          return { success: true, meta: { changes: removed } };
         }
         if (/INSERT INTO custom_match_play/.test(sql)) {
           const [code, uuid, cents, found] = values;
@@ -149,6 +195,16 @@ test('the creation mode, the list and the duration are bounded', () => {
   assert.equal(normalizePokemons(['']), null);
   assert.equal(normalizePokemons([null]), null);
 
+  assert.deepEqual(normalizePool(['1', '2', '3']), ['1', '2', '3']);
+  assert.equal(normalizePool([]), null);
+  assert.equal(normalizePool(['1', '1']), null, 'a catalogue holds distinct identifiers');
+
+  assert.equal(normalizeCount(3, 5), 3);
+  assert.equal(normalizeCount(5, 5), 5);
+  assert.equal(normalizeCount(6, 5), null, 'the count cannot exceed the catalogue');
+  assert.equal(normalizeCount(0, 5), null);
+  assert.equal(normalizeCount(1.5, 5), null);
+
   assert.equal(normalizeHours(1), 1);
   assert.equal(normalizeHours(168), 168);
   assert.equal(normalizeHours(0), null);
@@ -159,7 +215,7 @@ test('the creation mode, the list and the duration are bounded', () => {
 
 test('creating a match needs a published profile', async () => {
   const { db, matches } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Ash' }] });
-  const body = { uuid: UUID, mode: 'random', pokemons: ['25', '6'], hours: 24 };
+  const body = { uuid: UUID, mode: 'random', pool: ['25', '6', '1'], count: 2, hours: 24 };
 
   const missing = await handleCustomMatchRequest(request('POST', '/matches/custom', body), db, '/matches/custom');
   assert.equal(missing.status, 403);
@@ -175,7 +231,7 @@ test('a created match gets a unique code and its dates', async () => {
   const body = (overrides) => ({ ...request('POST', '/matches/custom'), ...overrides });
 
   const invalid = await handleCustomMatchRequest(
-    body({ json: async () => ({ uuid: UUID, mode: 'random', pokemons: [], hours: 24 }) }),
+    body({ json: async () => ({ uuid: UUID, mode: 'defined', pokemons: [], hours: 24 }) }),
     db,
     '/matches/custom'
   );
@@ -199,7 +255,7 @@ test('a created match gets a unique code and its dates', async () => {
   assert.equal(hours, 12);
 
   const second = await handleCustomMatchRequest(
-    body({ json: async () => ({ uuid: UUID, mode: 'random', pokemons: ['1'], hours: 1 }) }),
+    body({ json: async () => ({ uuid: UUID, mode: 'random', pool: ['1'], count: 1, hours: 1 }) }),
     db,
     '/matches/custom'
   );
@@ -207,7 +263,7 @@ test('a created match gets a unique code and its dates', async () => {
   assert.notEqual(second.body.code, created.body.code, 'a code is never reused');
 });
 
-test('reading a match returns its list, its dates and its creator', async () => {
+test('reading a match returns its dates and its creator, never the list', async () => {
   const { db } = fakeDb({
     accounts: [{ uuid: UUID, pseudo: 'Ash' }],
     profiles: [UUID],
@@ -229,11 +285,19 @@ test('reading a match returns its list, its dates and its creator', async () => 
   );
   assert.equal(found.status, 200);
   assert.equal(found.body.code, 'ABCDEFGHJKLM');
-  assert.deepEqual(found.body.pokemons, ['25', '6']);
+  assert.equal('pokemons' in found.body, false, 'the list is released only on start');
   assert.equal(found.body.initiator, 'Ash');
   assert.equal(found.body.ended, false);
   assert.equal(found.body.ends_at, '2099-11-28T10:00:00.000Z');
+  assert.equal(found.body.created_by_you, true, 'the creator is recognised without leaking the UUID');
   assert.equal(JSON.stringify(found.body).includes(UUID), false);
+
+  const guest = await handleCustomMatchRequest(
+    request('GET', '/matches/custom/ABCDEFGHJKLM?uuid=' + OTHER_UUID),
+    db,
+    '/matches/custom/ABCDEFGHJKLM'
+  );
+  assert.equal(guest.body.created_by_you, false);
 
   const missing = await handleCustomMatchRequest(
     request('GET', '/matches/custom/ZZZZZZZZZZZZ'),
@@ -323,7 +387,7 @@ test('the worker routes the private match before the weekly match', async () => 
   const env = { DB: db };
 
   const created = await worker.fetch(
-    { ...request('POST', '/matches/custom'), json: async () => ({ uuid: UUID, mode: 'random', pokemons: ['25'], hours: 2 }) },
+    { ...request('POST', '/matches/custom'), json: async () => ({ uuid: UUID, mode: 'random', pool: ['25'], count: 1, hours: 2 }) },
     env
   );
   assert.equal(created.status, 201);
@@ -338,4 +402,208 @@ test('the worker routes the private match before the weekly match', async () => 
 
   const unknown = await worker.fetch(request('GET', '/matches/other'), env);
   assert.equal(unknown.status, 404);
+});
+
+/** `YYYY-MM-DD HH:MM:SS` for a date offset in days from now. */
+function sqlDate(days) {
+  return new Date(Date.now() + days * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+test('the creator of a defined match cannot play it', async () => {
+  const { db } = fakeDb({
+    accounts: [
+      { uuid: UUID, pseudo: 'Ash' },
+      { uuid: OTHER_UUID, pseudo: 'Misty' },
+    ],
+    profiles: [UUID, OTHER_UUID],
+    matches: [
+      {
+        code: 'ABCDEFGHJKLM',
+        uuid: UUID,
+        mode: 'defined',
+        pokemon_ids: '25',
+        pokemon_count: 1,
+        starts_at: sqlDate(-1),
+        ends_at: sqlDate(1),
+      },
+      {
+        code: 'BCDEFGHJKLMN',
+        uuid: UUID,
+        mode: 'random',
+        pokemon_ids: '25',
+        pokemon_count: 1,
+        starts_at: sqlDate(-1),
+        ends_at: sqlDate(1),
+      },
+    ],
+  });
+  const save = (path, body) => ({ ...request('POST', path), json: async () => body });
+
+  const creator = await handleCustomMatchRequest(
+    save('/matches/custom/ABCDEFGHJKLM', { uuid: UUID, score: 120, found: 1 }),
+    db,
+    '/matches/custom/ABCDEFGHJKLM'
+  );
+  assert.equal(creator.status, 403);
+  assert.equal(creator.body.code, 'creator_cannot_play');
+
+  const peek = await handleCustomMatchRequest(
+    save('/matches/custom/ABCDEFGHJKLM/start', { uuid: UUID }),
+    db,
+    '/matches/custom/ABCDEFGHJKLM/start'
+  );
+  assert.equal(peek.status, 403, 'the creator cannot read the list either');
+  assert.equal(peek.body.code, 'creator_cannot_play');
+
+  const guestStart = await handleCustomMatchRequest(
+    save('/matches/custom/ABCDEFGHJKLM/start', { uuid: OTHER_UUID }),
+    db,
+    '/matches/custom/ABCDEFGHJKLM/start'
+  );
+  assert.equal(guestStart.status, 200, 'anyone else gets the list by starting');
+  assert.deepEqual(guestStart.body.pokemons, ['25']);
+
+  const guest = await handleCustomMatchRequest(
+    save('/matches/custom/ABCDEFGHJKLM', { uuid: OTHER_UUID, score: 120, found: 1 }),
+    db,
+    '/matches/custom/ABCDEFGHJKLM'
+  );
+  assert.equal(guest.status, 201, 'anyone else can play a defined match');
+
+  const random = await handleCustomMatchRequest(
+    save('/matches/custom/BCDEFGHJKLMN', { uuid: UUID, score: 120, found: 1 }),
+    db,
+    '/matches/custom/BCDEFGHJKLMN'
+  );
+  assert.equal(random.status, 201, 'a random match stays open to its creator');
+});
+
+test('the random list is drawn by the worker and released only on start', async () => {
+  const { db, matches } = fakeDb({
+    accounts: [
+      { uuid: UUID, pseudo: 'Ash' },
+      { uuid: OTHER_UUID, pseudo: 'Misty' },
+    ],
+    profiles: [UUID, OTHER_UUID],
+  });
+  const pool = Array.from({ length: 40 }, (_, position) => String(position + 1));
+  const create = (body) => ({ ...request('POST', '/matches/custom'), json: async () => body });
+
+  const created = await handleCustomMatchRequest(
+    create({ uuid: UUID, mode: 'random', pool, count: 6, hours: 2 }),
+    db,
+    '/matches/custom'
+  );
+  assert.equal(created.status, 201);
+  assert.equal(created.body.pokemon_count, 6);
+  assert.equal('pokemons' in created.body, false, 'creation never returns the list');
+
+  const drawn = matches.get(created.body.code).pokemon_ids.split(',');
+  assert.equal(drawn.length, 6);
+  assert.equal(new Set(drawn).size, 6, 'the draw takes distinct Pokémon');
+  for (const id of drawn) assert.ok(pool.includes(id), `${id} comes from the catalogue`);
+
+  const path = '/matches/custom/' + created.body.code;
+  const read = await handleCustomMatchRequest(request('GET', path), db, path);
+  assert.equal(read.status, 200);
+  assert.equal('pokemons' in read.body, false, 'reading never returns the list');
+
+  const start = (uuid, target) => ({
+    ...request('POST', target),
+    json: async () => ({ uuid }),
+  });
+  const started = await handleCustomMatchRequest(start(OTHER_UUID, path + '/start'), db, path + '/start');
+  assert.equal(started.status, 200);
+  assert.equal(started.body.pokemon_count, 6);
+  assert.deepEqual(started.body.pokemons, drawn, 'the list arrives in playing order');
+
+  const unknown = await handleCustomMatchRequest(
+    start(OTHER_UUID, '/matches/custom/ZZZZZZZZZZZZ/start'),
+    db,
+    '/matches/custom/ZZZZZZZZZZZZ/start'
+  );
+  assert.equal(unknown.status, 404);
+
+  const another = await handleCustomMatchRequest(
+    create({ uuid: UUID, mode: 'random', pool, count: 6, hours: 2 }),
+    db,
+    '/matches/custom'
+  );
+  assert.notEqual(
+    matches.get(another.body.code).pokemon_ids,
+    matches.get(created.body.code).pokemon_ids,
+    'two matches draw their own list'
+  );
+
+  const tooBig = await handleCustomMatchRequest(
+    create({ uuid: UUID, mode: 'random', pool, count: 41, hours: 2 }),
+    db,
+    '/matches/custom'
+  );
+  assert.equal(tooBig.status, 400);
+  assert.equal(tooBig.body.code, 'invalid_pool');
+
+  const empty = await handleCustomMatchRequest(
+    create({ uuid: UUID, mode: 'random', pool: [], count: 3, hours: 2 }),
+    db,
+    '/matches/custom'
+  );
+  assert.equal(empty.status, 400);
+
+  const short = drawPokemons(pool, 3);
+  assert.equal(short.length, 3);
+  assert.equal(new Set(short).size, 3);
+  assert.deepEqual(drawPokemons(['25'], 50), ['25'], 'a short catalogue fills what it can');
+});
+
+test('matches closed for more than 30 days are purged with their results', async () => {
+  const { db, matches, plays } = fakeDb({
+    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    profiles: [UUID],
+    matches: [
+      {
+        code: 'ABCDEFGHJKLM',
+        uuid: UUID,
+        mode: 'random',
+        pokemon_ids: '25',
+        pokemon_count: 1,
+        starts_at: sqlDate(-45),
+        ends_at: sqlDate(-40),
+      },
+      {
+        code: 'BCDEFGHJKLMN',
+        uuid: UUID,
+        mode: 'random',
+        pokemon_ids: '25',
+        pokemon_count: 1,
+        starts_at: sqlDate(-10),
+        ends_at: sqlDate(-5),
+      },
+      {
+        code: 'CDEFGHJKLMNP',
+        uuid: UUID,
+        mode: 'random',
+        pokemon_ids: '25',
+        pokemon_count: 1,
+        starts_at: sqlDate(-1),
+        ends_at: sqlDate(1),
+      },
+    ],
+    plays: [
+      { code: 'ABCDEFGHJKLM', uuid: UUID, score_cents: 5000, found: 1, played_at: sqlDate(-40) },
+      { code: 'BCDEFGHJKLMN', uuid: UUID, score_cents: 4000, found: 1, played_at: sqlDate(-5) },
+    ],
+  });
+
+  const removed = await purgeExpiredMatches(db);
+  assert.equal(removed, 1);
+  assert.equal(matches.has('ABCDEFGHJKLM'), false, 'the match closed 40 days ago is gone');
+  assert.equal(matches.has('BCDEFGHJKLMN'), true, 'a match closed 5 days ago is kept');
+  assert.equal(matches.has('CDEFGHJKLMNP'), true, 'an open match is kept');
+  assert.equal(plays.size, 1);
+  assert.equal(plays.has(`ABCDEFGHJKLM|${UUID}`), false);
+  assert.equal(plays.has(`BCDEFGHJKLMN|${UUID}`), true);
+
+  // A second run has nothing left to delete.
+  assert.equal(await purgeExpiredMatches(db), 0);
 });

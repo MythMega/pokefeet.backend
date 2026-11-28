@@ -141,16 +141,17 @@ Un match privé, partagé par son code.
 | --- | --- | --- |
 | `code` | `TEXT PRIMARY KEY` | Code de partage à 12 caractères, sans `0`, `1`, `I` ni `O`. |
 | `uuid` | `TEXT NOT NULL` | Créateur, `REFERENCES accounts(uuid) ON DELETE CASCADE`. |
-| `mode` | `TEXT NOT NULL` | `random` (liste tirée au hasard) ou `defined` (liste choisie). |
+| `mode` | `TEXT NOT NULL` | `random` (liste tirée par le Worker) ou `defined` (liste choisie). |
 | `pokemon_ids` | `TEXT NOT NULL` | Identifiants `Index` séparés par des virgules, dans l'ordre de jeu. |
 | `pokemon_count` | `INTEGER NOT NULL` | Nombre de Pokémon, 1 à 50. |
 | `starts_at` | `TEXT NOT NULL` | Date de lancement (`AAAA-MM-JJ HH:MM:SS`, UTC). |
 | `ends_at` | `TEXT NOT NULL` | Date de fermeture, de 1 h à 7 jours après le lancement. |
 | `created_at` | `TEXT NOT NULL` | Heure serveur de création. |
 
-Le Worker ne relit `pokemon_ids` que pour le renvoyer au jeu : seule la liste
-compte, il ne la revalide pas contre un Pokédex. Index `idx_custom_match_ends`
-sur `ends_at`, utile au nettoyage des matchs fermés.
+Le Worker ne relit `pokemon_ids` que pour la renvoyer au jeu, et uniquement sur
+`POST /matches/custom/<code>/start` : aucune lecture de match ne la contient. Il
+ne la revalide pas contre un Pokédex. Index `idx_custom_match_ends` sur
+`ends_at`, utile au nettoyage des matchs fermés.
 
 ## `custom_match_play`
 
@@ -169,3 +170,7 @@ le meilleur score. Index `idx_custom_match_play_code` sur
 `(code, score_cents DESC)` pour le scoreboard.
 
 `08-custom-match.sql` crée ces deux tables (idempotent).
+
+Les matchs fermés depuis plus de **30 jours** sont supprimés avec leurs
+résultats par le trigger quotidien du Worker (`purgeExpiredMatches`), sinon les
+deux tables grossiraient sans fin.

@@ -405,12 +405,19 @@ Le jeu appelle ces routes depuis `js/data/cloud-match.js`.
 ## Match privé
 
 Un **match privé** rejoue les règles du Weekly Match (même chronomètre, même
-barème, mêmes pénalités) sur une liste créée par un joueur : 1 à 50 Pokémon,
-tirés au hasard ou choisis un par un dans l'ordre de jeu. Il est partagé par un
-code de 12 caractères (alphabet sans `0`, `1`, `I` ni `O`) et ferme tout seul
-après une durée choisie entre 1 heure et 7 jours.
+barème, mêmes pénalités) sur une liste de 1 à 50 Pokémon, tirée au hasard par le
+Worker ou choisie un par un dans l'ordre de jeu. Il est partagé par un code de
+12 caractères (alphabet sans `0`, `1`, `I` ni `O`) et ferme tout seul après une
+durée choisie entre 1 heure et 7 jours.
+
+La liste n'est renvoyée par aucune route de lecture : seul `POST
+/matches/custom/<code>/start` la dévoile, au moment où un joueur lance sa
+partie. Ainsi le créateur d'un match `random` ne peut pas la lire à l'avance,
+comme celui d'un match `defined`, qui ne peut pas y participer du tout.
 
 ### `POST /matches/custom` — créer un match
+
+Deux modes, deux corps de requête. Le mode **défini** envoie la liste choisie :
 
 ```json
 {
@@ -421,11 +428,27 @@ après une durée choisie entre 1 heure et 7 jours.
 }
 ```
 
-- `mode` : `random` (liste tirée par le jeu) ou `defined` (liste choisie).
-- `pokemons` : 1 à 50 identifiants `Index` distincts, dans l'ordre de jeu ; le
-  Worker ne les valide pas contre un Pokédex.
+Le mode **aléatoire** n'envoie que le catalogue et la taille : le Worker tire la
+liste lui-même, donc le navigateur du créateur ne la connaît pas.
+
+```json
+{
+  "uuid": "6f9619ff-8b86-4111-b42d-00cf4fc964ff",
+  "mode": "random",
+  "pool": ["1", "2", "3", "…"],
+  "count": 10,
+  "hours": 24
+}
+```
+
+- `mode` : `random` (liste tirée par le Worker) ou `defined` (liste choisie).
+- `pokemons` (défini) : 1 à 50 identifiants `Index` distincts, dans l'ordre de
+  jeu ; le Worker ne les valide pas contre un Pokédex.
+- `pool` (aléatoire) : jusqu'à 5000 identifiants distincts, le catalogue du jour.
+- `count` (aléatoire) : 1 à 50, au plus la taille du `pool`.
 - `hours` : entier de 1 à 168 ; `ends_at` vaut `starts_at + hours`.
 - Le compte doit avoir publié son profil (`403 code: "no_profile"`).
+- La réponse ne contient jamais la liste, seulement `pokemon_count`.
 
 Réponse `201` :
 
@@ -449,12 +472,12 @@ ne partagent jamais un code. Sans code libre après cinq essais, la réponse est
 {
   "code": "E9HFQ9QSH9G9",
   "mode": "defined",
-  "pokemons": ["25", "6", "3-M"],
   "pokemon_count": 3,
   "initiator": "Ash",
   "starts_at": "2026-11-28T19:30:15.000Z",
   "ends_at": "2026-11-29T19:30:15.000Z",
   "ended": false,
+  "created_by_you": false,
   "entries": [{ "pseudo": "Ash", "score": 225, "found": 2 }],
   "you": null
 }
@@ -462,7 +485,25 @@ ne partagent jamais un code. Sans code libre après cinq essais, la réponse est
 
 `ended` est calculé à la lecture. Un match terminé reste lisible : seul son
 scoreboard répond encore. Aucun UUID n'est renvoyé, seulement le pseudo du
-créateur et ceux des joueurs.
+créateur et ceux des joueurs. La liste des Pokémon n'est pas là non plus : voir
+`start`.
+
+### `POST /matches/custom/<code>/start` — dévoiler la liste
+
+```json
+{ "uuid": "6f9619ff-8b86-4111-b42d-00cf4fc964ff" }
+```
+
+Réponse `200` :
+
+```json
+{ "code": "E9HFQ9QSH9G9", "pokemon_count": 3, "pokemons": ["25", "6", "3-M"] }
+```
+
+C'est la seule route qui renvoie la liste, dans l'ordre de jeu : elle répond au
+moment où le joueur commence sa partie, ce qui interdit de la lire à l'avance.
+Match fermé : `410`. Créateur d'un match `defined` : `403
+code: "creator_cannot_play"`.
 
 ### `POST /matches/custom/<code>` — enregistrer un résultat
 
@@ -472,6 +513,9 @@ créateur et ceux des joueurs.
 
 - Un seul résultat par joueur et par match.
 - `found` ne peut pas dépasser `pokemon_count`.
+- **Le créateur d'un match `defined` ne peut pas y participer** : il a choisi
+  la liste, il organise la partie pour ceux qui ont le code (`403 code:
+  "creator_cannot_play"`). Un match `random` reste ouvert à son créateur.
 - Match fermé : `410 code: "match_over"`.
 - Profil non publié : `403 code: "no_profile"`.
 - Rejouer ne fait que relever le score ; le nombre de trouvés suit le meilleur
@@ -483,11 +527,24 @@ Réponse `201` : `{ "code": "…", "score": 1470.11, "found": 10, "saved": true 
 
 | Code | Cas |
 | --- | --- |
-| `400` | code, `mode`, `pokemons`, `hours`, `score` ou `found` invalide |
+| `400` | code, `mode`, `pokemons`, `pool`, `count`, `hours`, `score` ou `found` invalide |
 | `403` | `code: "no_profile"` — profil public non publié |
+| `403` | `code: "creator_cannot_play"` — créateur d'un match `defined` |
 | `404` | `code: "match_not_found"` — code inconnu |
 | `405` | méthode autre que `GET`/`POST` |
 | `410` | `code: "match_over"` — match fermé |
 | `503` | `code: "no_code"` — aucun code libre trouvé |
+
+`GET` renvoie aussi `created_by_you` (vrai quand l'UUID transmis est celui du
+créateur), ce qui permet au jeu de bloquer sa participation sans jamais
+exposer l'UUID.
+
+### Nettoyage
+
+Un match fermé reste lisible **30 jours** (`RETENTION_DAYS` dans
+`src/customMatchService.ts`), puis le trigger quotidien de `wrangler.toml`
+(4 h 17 UTC) le supprime avec ses résultats, dans la base principale comme dans
+la base de test (`purgeExpiredMatches`). Sans ce nettoyage, `custom_match` et
+`custom_match_play` grossiraient indéfiniment.
 
 Le jeu appelle ces routes depuis `js/data/cloud-match.js` (page `match.html`).

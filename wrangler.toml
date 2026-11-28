@@ -18,3 +18,8 @@ database_id = "84acd706-cc2c-40c7-92f3-693a5217b723"
 binding = "DB_TEST"
 database_name = "pokefeet-db-test"
 database_id = "5f092157-5f69-4506-9e64-db4b4048098e"
+
+# Nettoyage des matchs privés : chaque jour à 4 h 17 UTC, les matchs fermés
+# depuis plus de 30 jours (et leurs résultats) sont supprimés des deux bases.
+[triggers]
+crons = ["17 4 * * *"]

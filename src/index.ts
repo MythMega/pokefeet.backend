@@ -1,7 +1,7 @@
 import { handleSaveRequest } from './saveService.ts';
 import { handleFriendsRequest, handleProfileRequest } from './communityService.ts';
 import { handleMatchRequest } from './matchService.ts';
-import { handleCustomMatchRequest } from './customMatchService.ts';
+import { handleCustomMatchRequest, purgeExpiredMatches } from './customMatchService.ts';
 
 export interface Env {
   DB: D1Database;
@@ -30,6 +30,20 @@ function jsonResponse(data: unknown, status = 200): Response {
 }
 
 export default {
+  /**
+   * Nettoyage quotidien : les matchs privés fermés depuis plus de 30 jours
+   * sont supprimés avec leurs résultats (trigger de `wrangler.toml`).
+   */
+  async scheduled(
+    _event: { cron: string; scheduledTime: number },
+    env: Env,
+    ctx: { waitUntil(promise: Promise<unknown>): void }
+  ): Promise<void> {
+    const cleanups = [purgeExpiredMatches(env.DB)];
+    if (env.DB_TEST) cleanups.push(purgeExpiredMatches(env.DB_TEST));
+    ctx.waitUntil(Promise.all(cleanups));
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
