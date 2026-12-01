@@ -92,10 +92,20 @@ function fakeDb(seed = {}) {
         return null;
       },
       async all() {
-        if (/FROM friends WHERE follower_uuid = \?/.test(sql)) {
+        if (/FROM friends f/.test(sql)) {
+          // La jointure du service : un ami n'apparait que s'il a un compte et
+          // un profil publie, et la liste revient triee par pseudo.
+          const follower = record.values[0];
           const results = friends
-            .filter((row) => row.follower_uuid === record.values[0])
-            .map((row) => ({ followee_uuid: row.followee_uuid }));
+            .filter((row) => row.follower_uuid === follower)
+            .map((row) => {
+              const account = accounts.get(row.followee_uuid);
+              const stats = userstats.get(row.followee_uuid);
+              if (!account || !stats) return null;
+              return { pseudo: account.pseudo, ...stats };
+            })
+            .filter(Boolean)
+            .sort((a, b) => a.pseudo.toLowerCase().localeCompare(b.pseudo.toLowerCase()));
           return { results };
         }
         return { results: [] };
@@ -393,10 +403,12 @@ test('a followed account is listed with its summary and never its save', async (
     accounts: [
       { uuid: UUID, pseudo: 'Red' },
       { uuid: FRIEND_UUID, pseudo: 'Misty' },
+      { uuid: SILENT_UUID, pseudo: 'Brock' },
     ],
     userstats: [
       { uuid: UUID, level: 7 },
       { uuid: FRIEND_UUID, ...statsBody({ level: 4, total_xp: 500 }) },
+      { uuid: SILENT_UUID, level: 2 },
     ],
   });
 
@@ -413,10 +425,17 @@ test('a followed account is listed with its summary and never its save', async (
   assert.equal(again.status, 201);
   assert.equal(friends.length, 1, 'a duplicate follow is idempotent');
 
+  const other = await handleFriendsRequest(post('/friends', { uuid: UUID, pseudo: 'Brock' }), db, '/friends');
+  assert.equal(other.status, 201);
+
   const listed = await handleFriendsRequest(get(`/friends?uuid=${UUID}`), db, '/friends');
   assert.equal(listed.status, 200);
-  assert.equal(listed.body.friends.length, 1);
-  const friend = listed.body.friends[0];
+  assert.deepEqual(
+    listed.body.friends.map((row) => row.pseudo),
+    ['Brock', 'Misty'],
+    'the list is sorted by pseudo'
+  );
+  const friend = listed.body.friends[1];
   assert.equal(friend.pseudo, 'Misty');
   assert.equal(friend.level, 4);
   assert.equal(friend.total_xp, 500);

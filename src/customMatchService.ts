@@ -370,10 +370,26 @@ async function findMatch(db: D1Database, code: string): Promise<CustomMatchPlayR
 }
 
 /**
+ * Vrai quand une insertion a echoue sur la cle primaire `code`.
+ *
+ * SQLite nomme la colonne en conflit (`UNIQUE constraint failed:
+ * custom_match.code`) et D1 ne leve que ce message : toute autre erreur (base
+ * indisponible, table absente) doit remonter au lieu d'etre reessayee.
+ *
+ * @param {unknown} error - Erreur levee par `statement.run()`.
+ * @returns {boolean} True quand le code tire etait deja pris.
+ */
+function isCodeCollision(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /UNIQUE constraint failed: custom_match\.code\b/.test(message);
+}
+
+/**
  * Finds a code that no match uses yet and inserts the match with it.
  *
  * A collision is practically impossible with 32^12 codes, but the primary key
- * makes it harmless: the insert is simply retried with another code.
+ * makes it harmless: the insert is simply retried with another code, and only
+ * for that collision - any other failure is thrown to the caller.
  *
  * @param {D1Database} db - D1 binding.
  * @param {string} uuid - Creator.
@@ -403,8 +419,9 @@ async function insertMatch(
         .bind(code, uuid, mode, pokemons.join(','), pokemons.length, startsAt, endsAt)
         .run();
       return code;
-    } catch {
-      // Code déjà pris : on en tire un autre.
+    } catch (error) {
+      // Code déjà pris : on en tire un autre. Toute autre erreur remonte.
+      if (!isCodeCollision(error)) throw error;
     }
   }
   return null;

@@ -80,6 +80,11 @@ interface UserStatsDbRow extends Omit<UserStatsRow, 'pokefavshiny'> {
   pokefavshiny: number;
 }
 
+/** A `userstats` row joined to the pseudo of its account. */
+interface FriendDbRow extends Omit<FriendSummary, 'pokefavshiny'> {
+  pokefavshiny: number;
+}
+
 /** A friend as returned by `GET /friends`. */
 export interface FriendSummary extends UserStatsRow {
   pseudo: string;
@@ -128,6 +133,11 @@ const SELECT_FIELDS = [
   'dex_found',
   'updated_at',
 ].join(', ');
+
+/** The same columns, qualified for a join whose `userstats` alias is `s`. */
+const SELECT_STATS_FIELDS = SELECT_FIELDS.split(', ')
+  .map((field) => `s.${field}`)
+  .join(', ');
 
 /**
  * Reads one bounded integer.
@@ -416,19 +426,25 @@ async function listFriends(request: Request, db: D1Database): Promise<SaveRouteR
     return { status: 400, body: { error: "Le paramètre 'uuid' doit être un UUID v4 valide." } };
   }
 
+  // One query for the whole list: reading each friend separately cost two
+  // round trips per followed account. The joins drop an account that never
+  // published its profile, exactly like the previous loop did.
   const rows = await db
-    .prepare('SELECT followee_uuid FROM friends WHERE follower_uuid = ? ORDER BY created_at ASC')
+    .prepare(
+      `SELECT a.pseudo AS pseudo, ${SELECT_STATS_FIELDS}
+         FROM friends f
+         JOIN accounts a ON a.uuid = f.followee_uuid
+         JOIN userstats s ON s.uuid = f.followee_uuid
+        WHERE f.follower_uuid = ?
+        ORDER BY a.pseudo COLLATE NOCASE ASC`
+    )
     .bind(uuid)
-    .all<{ followee_uuid: string }>();
+    .all<FriendDbRow>();
 
-  const friends: FriendSummary[] = [];
-  for (const row of rows.results ?? []) {
-    const account = await readAccountByUuid(db, row.followee_uuid);
-    const stats = account ? await readUserStats(db, row.followee_uuid) : null;
-    if (!account || !stats) continue;
-    friends.push({ pseudo: account.pseudo, ...stats });
-  }
-  friends.sort((a, b) => a.pseudo.localeCompare(b.pseudo));
+  const friends: FriendSummary[] = (rows.results ?? []).map((row) => ({
+    ...row,
+    pokefavshiny: Boolean(row.pokefavshiny),
+  }));
 
   return { status: 200, body: { friends } };
 }

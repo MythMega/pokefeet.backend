@@ -263,6 +263,57 @@ test('a created match gets a unique code and its dates', async () => {
   assert.notEqual(second.body.code, created.body.code, 'a code is never reused');
 });
 
+test('a code collision is retried, any other insert failure is not', async () => {
+  const { db } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Red' }], profiles: [UUID] });
+  const body = { uuid: UUID, mode: 'random', pool: ['25'], count: 1, hours: 2 };
+
+  /** Database whose insert fails once with the given error, then behaves normally. */
+  function failingInsertOnce(message) {
+    let attempts = 0;
+    const wrapper = {
+      attempts: () => attempts,
+      prepare(sql) {
+        const statement = db.prepare(sql);
+        if (!/INSERT INTO custom_match\b/.test(sql)) return statement;
+        return {
+          bind(...args) {
+            return {
+              async run() {
+                attempts++;
+                if (attempts === 1) throw new Error(message);
+                return statement.bind(...args).run();
+              },
+            };
+          },
+        };
+      },
+    };
+    return wrapper;
+  }
+
+  const colliding = failingInsertOnce(
+    'D1_ERROR: UNIQUE constraint failed: custom_match.code: SQLITE_CONSTRAINT'
+  );
+  const created = await handleCustomMatchRequest(
+    { ...request('POST', '/matches/custom'), json: async () => body },
+    colliding,
+    '/matches/custom'
+  );
+  assert.equal(created.status, 201, 'the second attempt stores the match');
+  assert.equal(colliding.attempts(), 2);
+
+  const broken = failingInsertOnce('D1_ERROR: no such table: custom_match: SQLITE_ERROR');
+  await assert.rejects(
+    handleCustomMatchRequest(
+      { ...request('POST', '/matches/custom'), json: async () => body },
+      broken,
+      '/matches/custom'
+    ),
+    /no such table/
+  );
+  assert.equal(broken.attempts(), 1, 'any other failure is not retried');
+});
+
 test('reading a match returns its dates and its creator, never the list', async () => {
   const { db } = fakeDb({
     accounts: [{ uuid: UUID, pseudo: 'Red' }],
