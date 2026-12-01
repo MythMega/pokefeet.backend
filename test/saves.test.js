@@ -21,7 +21,9 @@ import worker from '../src/index.ts';
 import {
   MAX_SAVE_BYTES,
   PSEUDO_MAX_LENGTH,
+  PSEUDO_MIN_LETTERS,
   SAVES_KEPT_PER_ACCOUNT,
+  checkPseudo,
   handleSaveRequest,
   normalizePseudo,
   normalizeUuid,
@@ -178,7 +180,7 @@ test('a UUID must be a v4 UUID and is normalized to lowercase', () => {
 });
 
 test('a pseudo is trimmed, bounded and has no control character', () => {
-  assert.equal(normalizePseudo('  Ash  '), 'Ash');
+  assert.equal(normalizePseudo('  Red  '), 'Red');
   assert.equal(normalizePseudo('   '), null);
   assert.equal(normalizePseudo(12), null);
   assert.equal(normalizePseudo('a'.repeat(PSEUDO_MAX_LENGTH)), 'a'.repeat(PSEUDO_MAX_LENGTH));
@@ -189,13 +191,13 @@ test('a pseudo is trimmed, bounded and has no control character', () => {
 test('the first push creates the account and stores the save', async () => {
   const { db, accounts, saves, statements } = fakeDb();
 
-  const result = await handleSaveRequest(pushRequest({ uuid: UUID, pseudo: 'Ash', save: SAVE }), db, '/saves');
+  const result = await handleSaveRequest(pushRequest({ uuid: UUID, pseudo: 'Red', save: SAVE }), db, '/saves');
 
   assert.equal(result.status, 201);
-  assert.equal(result.body.pseudo, 'Ash');
+  assert.equal(result.body.pseudo, 'Red');
   assert.equal(result.body.kept, SAVES_KEPT_PER_ACCOUNT);
   assert.equal(result.body.saved_at, NOW);
-  assert.equal(accounts.get(UUID).pseudo, 'Ash');
+  assert.equal(accounts.get(UUID).pseudo, 'Red');
   assert.equal(saves.length, 1);
   assert.equal(saves[0].save_blob, SAVE.trim());
   assert.ok(statements.some(({ sql }) => /INSERT INTO saves/.test(sql)));
@@ -203,7 +205,7 @@ test('the first push creates the account and stores the save', async () => {
 });
 
 test('a push may rename its own account', async () => {
-  const { db, accounts } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Ash' }] });
+  const { db, accounts } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Red' }] });
 
   const result = await handleSaveRequest(pushRequest({ uuid: UUID, pseudo: 'Misty', save: SAVE }), db, '/saves');
 
@@ -213,18 +215,18 @@ test('a push may rename its own account', async () => {
 });
 
 test('a pure case change of its own pseudo is accepted', async () => {
-  const { db, accounts } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Ash' }] });
+  const { db, accounts } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Red' }] });
 
-  const result = await handleSaveRequest(pushRequest({ uuid: UUID, pseudo: 'ash', save: SAVE }), db, '/saves');
+  const result = await handleSaveRequest(pushRequest({ uuid: UUID, pseudo: 'red', save: SAVE }), db, '/saves');
 
   assert.equal(result.status, 201);
-  assert.equal(accounts.get(UUID).pseudo, 'ash');
+  assert.equal(accounts.get(UUID).pseudo, 'red');
 });
 
 test("a push cannot take the pseudo of another account, whatever its case", async () => {
-  const { db, accounts, saves } = fakeDb({ accounts: [{ uuid: OTHER_UUID, pseudo: 'Ash' }] });
+  const { db, accounts, saves } = fakeDb({ accounts: [{ uuid: OTHER_UUID, pseudo: 'Red' }] });
 
-  const result = await handleSaveRequest(pushRequest({ uuid: UUID, pseudo: 'ash', save: SAVE }), db, '/saves');
+  const result = await handleSaveRequest(pushRequest({ uuid: UUID, pseudo: 'red', save: SAVE }), db, '/saves');
 
   assert.equal(result.status, 409);
   assert.equal(result.body.code, 'pseudo_taken');
@@ -237,7 +239,7 @@ test('the five newest uploads are kept', async () => {
 
   for (let i = 0; i < SAVES_KEPT_PER_ACCOUNT + 2; i++) {
     const result = await handleSaveRequest(
-      pushRequest({ uuid: UUID, pseudo: 'Ash', save: SAVE + `#${i}` }),
+      pushRequest({ uuid: UUID, pseudo: 'Red', save: SAVE + `#${i}` }),
       db,
       '/saves'
     );
@@ -251,7 +253,7 @@ test('the five newest uploads are kept', async () => {
 
 test('a read returns the newest save and the pseudo', async () => {
   const { db } = fakeDb({
-    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
     saves: [
       { uuid: UUID, save_blob: SAVE + '#old' },
       { uuid: UUID, save_blob: SAVE + '#new' },
@@ -262,7 +264,7 @@ test('a read returns the newest save and the pseudo', async () => {
 
   assert.equal(result.status, 200);
   assert.equal(result.body.exists, true);
-  assert.equal(result.body.pseudo, 'Ash');
+  assert.equal(result.body.pseudo, 'Red');
   assert.equal(result.body.save, SAVE + '#new');
 });
 
@@ -301,7 +303,7 @@ test('a save over 1 MB is refused before any write', async () => {
   const { db, statements } = fakeDb();
 
   const result = await handleSaveRequest(
-    pushRequest({ uuid: UUID, pseudo: 'Ash', save: 'a'.repeat(MAX_SAVE_BYTES + 1) }),
+    pushRequest({ uuid: UUID, pseudo: 'Red', save: 'a'.repeat(MAX_SAVE_BYTES + 1) }),
     db,
     '/saves'
   );
@@ -347,7 +349,7 @@ test('the worker answers CORS preflight and unknown routes', async () => {
 });
 
 test('the third UUID can use a free pseudo', async () => {
-  const { db, accounts } = fakeDb({ accounts: [{ uuid: OTHER_UUID, pseudo: 'Ash' }] });
+  const { db, accounts } = fakeDb({ accounts: [{ uuid: OTHER_UUID, pseudo: 'Red' }] });
 
   const result = await handleSaveRequest(
     pushRequest({ uuid: THIRD_UUID, pseudo: 'Brock', save: SAVE }),
@@ -357,4 +359,58 @@ test('the third UUID can use a free pseudo', async () => {
 
   assert.equal(result.status, 201);
   assert.equal(accounts.get(THIRD_UUID).pseudo, 'Brock');
+});
+
+test('a reserved pseudo is refused without creating the account', async () => {
+  const { db, accounts } = fakeDb();
+
+  const result = await handleSaveRequest(
+    pushRequest({ uuid: UUID, pseudo: "Myth'", save: SAVE }),
+    db,
+    '/saves'
+  );
+
+  assert.equal(result.status, 400);
+  assert.deepEqual(result.body, {
+    code: 'pseudo_forbidden',
+    error: "Ce pseudo n'est pas autorisé.",
+  });
+  assert.equal(accounts.size, 0);
+});
+
+test('reserved pseudos ignore case, accents, spaces and symbols', async () => {
+  const { db } = fakeDb();
+
+  for (const pseudo of ['ADMIN', 'Pokéfeet', 'moderateur', 'Sacha', 'M O D', 'Mýth']) {
+    const result = await handleSaveRequest(
+      pushRequest({ uuid: UUID, pseudo, save: SAVE }),
+      db,
+      '/saves'
+    );
+    assert.equal(result.status, 400, pseudo);
+    assert.equal(result.body.code, 'pseudo_forbidden', pseudo);
+  }
+});
+
+test('a pseudo needs three letters or digits, symbols excluded', async () => {
+  const { db } = fakeDb();
+
+  for (const pseudo of ['ab', 'a-b', '  a  !  ', '..x', '1-2']) {
+    const result = await handleSaveRequest(
+      pushRequest({ uuid: UUID, pseudo, save: SAVE }),
+      db,
+      '/saves'
+    );
+    assert.equal(result.status, 400, pseudo);
+    assert.equal(result.body.code, 'pseudo_too_short', pseudo);
+  }
+
+  assert.equal(normalizePseudo('a-b'), 'a-b');
+  assert.equal(PSEUDO_MIN_LETTERS, 3);
+});
+
+test('a pseudo close to a reserved one stays allowed', async () => {
+  for (const pseudo of ['Mythique', 'Ashley', 'Modeste', 'Administrateur']) {
+    assert.equal(checkPseudo(pseudo), null, pseudo);
+  }
 });

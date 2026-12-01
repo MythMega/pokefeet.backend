@@ -214,7 +214,7 @@ test('the creation mode, the list and the duration are bounded', () => {
 });
 
 test('creating a match needs a published profile', async () => {
-  const { db, matches } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Ash' }] });
+  const { db, matches } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Red' }] });
   const body = { uuid: UUID, mode: 'random', pool: ['25', '6', '1'], count: 2, hours: 24 };
 
   const missing = await handleCustomMatchRequest(request('POST', '/matches/custom', body), db, '/matches/custom');
@@ -225,7 +225,7 @@ test('creating a match needs a published profile', async () => {
 
 test('a created match gets a unique code and its dates', async () => {
   const { db, matches } = fakeDb({
-    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
     profiles: [UUID],
   });
   const body = (overrides) => ({ ...request('POST', '/matches/custom'), ...overrides });
@@ -265,7 +265,7 @@ test('a created match gets a unique code and its dates', async () => {
 
 test('reading a match returns its dates and its creator, never the list', async () => {
   const { db } = fakeDb({
-    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
     profiles: [UUID],
     matches: [{
       code: 'ABCDEFGHJKLM',
@@ -286,7 +286,7 @@ test('reading a match returns its dates and its creator, never the list', async 
   assert.equal(found.status, 200);
   assert.equal(found.body.code, 'ABCDEFGHJKLM');
   assert.equal('pokemons' in found.body, false, 'the list is released only on start');
-  assert.equal(found.body.initiator, 'Ash');
+  assert.equal(found.body.initiator, 'Red');
   assert.equal(found.body.ended, false);
   assert.equal(found.body.ends_at, '2099-11-28T10:00:00.000Z');
   assert.equal(found.body.created_by_you, true, 'the creator is recognised without leaking the UUID');
@@ -314,7 +314,7 @@ test('reading a match returns its dates and its creator, never the list', async 
 test('a result needs a profile and is kept once per player', async () => {
   const { db, plays } = fakeDb({
     accounts: [
-      { uuid: UUID, pseudo: 'Ash' },
+      { uuid: UUID, pseudo: 'Red' },
       { uuid: OTHER_UUID, pseudo: 'Misty' },
     ],
     profiles: [UUID, OTHER_UUID],
@@ -345,14 +345,14 @@ test('a result needs a profile and is kept once per player', async () => {
   assert.equal(board.status, 200);
   assert.deepEqual(board.body.entries, [
     { pseudo: 'Misty', score: 200, found: 2 },
-    { pseudo: 'Ash', score: 125.5, found: 2 },
+    { pseudo: 'Red', score: 125.5, found: 2 },
   ]);
-  assert.deepEqual(board.body.you, { pseudo: 'Ash', score: 125.5, found: 2 });
+  assert.deepEqual(board.body.you, { pseudo: 'Red', score: 125.5, found: 2 });
 });
 
 test('a finished match refuses results but keeps its scoreboard', async () => {
   const { db, plays } = fakeDb({
-    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
     profiles: [UUID],
     matches: [{
       code: 'ABCDEFGHJKLM',
@@ -370,7 +370,7 @@ test('a finished match refuses results but keeps its scoreboard', async () => {
   const read = await handleCustomMatchRequest(request('GET', path), db, path);
   assert.equal(read.status, 200);
   assert.equal(read.body.ended, true);
-  assert.deepEqual(read.body.entries, [{ pseudo: 'Ash', score: 50, found: 1 }]);
+  assert.deepEqual(read.body.entries, [{ pseudo: 'Red', score: 50, found: 1 }]);
 
   const late = await handleCustomMatchRequest(
     { ...request('POST', path), json: async () => ({ uuid: UUID, score: 100, found: 1 }) },
@@ -383,7 +383,7 @@ test('a finished match refuses results but keeps its scoreboard', async () => {
 });
 
 test('the worker routes the private match before the weekly match', async () => {
-  const { db } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Ash' }], profiles: [UUID] });
+  const { db } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Red' }], profiles: [UUID] });
   const env = { DB: db };
 
   const created = await worker.fetch(
@@ -412,7 +412,7 @@ function sqlDate(days) {
 test('the creator of a defined match cannot play it', async () => {
   const { db } = fakeDb({
     accounts: [
-      { uuid: UUID, pseudo: 'Ash' },
+      { uuid: UUID, pseudo: 'Red' },
       { uuid: OTHER_UUID, pseudo: 'Misty' },
     ],
     profiles: [UUID, OTHER_UUID],
@@ -481,7 +481,7 @@ test('the creator of a defined match cannot play it', async () => {
 test('the random list is drawn by the worker and released only on start', async () => {
   const { db, matches } = fakeDb({
     accounts: [
-      { uuid: UUID, pseudo: 'Ash' },
+      { uuid: UUID, pseudo: 'Red' },
       { uuid: OTHER_UUID, pseudo: 'Misty' },
     ],
     profiles: [UUID, OTHER_UUID],
@@ -558,7 +558,7 @@ test('the random list is drawn by the worker and released only on start', async 
 
 test('matches closed for more than 30 days are purged with their results', async () => {
   const { db, matches, plays } = fakeDb({
-    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
     profiles: [UUID],
     matches: [
       {

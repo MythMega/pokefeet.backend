@@ -34,6 +34,9 @@ le texte de la sauvegarde, tel quel.
   sauvegarde au-delà de 1 Mo.
 - Le pseudo peut être modifié à chaque envoi, tant qu'il reste libre. Il est
   unique en base, sans tenir compte de la casse.
+- Un pseudo doit contenir au moins 3 lettres ou chiffres (hors espaces et
+  symboles). Les noms de `banned_names.json` sont refusés : `400
+  code: "pseudo_forbidden"`.
 - L'UUID est le seul identifiant d'écriture **et** de lecture : un UUID seul ne
   révèle jamais le pseudo d'un autre compte, mais il donne accès à sa sauvegarde.
   C'est un secret, au même titre qu'un mot de passe.
@@ -44,6 +47,7 @@ Détail complet : [`doc/api.md`](doc/api.md). Tables et règles : [`doc/schema.m
 
 ```text
 pokefeet-backend/
+├── banned_names.json       # pseudos réservés (comparés sans casse ni accent)
 ├── src/
 │   ├── index.ts            # point d'entrée HTTP, CORS, routage
 │   ├── saveService.ts      # validation, comptes, sauvegardes, élagage à 5

@@ -25,6 +25,7 @@
  * `doc/api.md`.
  */
 import {
+  checkPseudo,
   normalizePseudo,
   normalizeUuid,
   readAccountByPseudo,
@@ -340,6 +341,10 @@ async function publishProfile(db: D1Database, body: Record<string, unknown>): Pr
   }
   if (!pseudo) {
     return { status: 400, body: { error: "Le champ 'pseudo' est requis (1 à 30 caractères)." } };
+  }
+  const pseudoIssue = checkPseudo(pseudo);
+  if (pseudoIssue) {
+    return { status: 400, body: pseudoIssue };
   }
   if (!stats) {
     return {

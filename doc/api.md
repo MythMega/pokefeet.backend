@@ -18,6 +18,12 @@ et écrit dans chaque fichier de sauvegarde.
 4. **Pseudo** : 1 à 30 caractères après `trim`, sans caractère de contrôle,
    unique en base **sans tenir compte de la casse** (`Ash` et `ash` sont le même
    pseudo). Il peut être changé à chaque envoi, tant qu'il est libre.
+   Il doit aussi contenir au moins 3 lettres ou chiffres (espaces et symboles
+   non compris) et ne pas figurer dans `banned_names.json` : cette liste est
+   comparée sans casse, sans accents, sans espaces ni symboles (`Myth'` et
+   `myth` sont la même entrée). Un pseudo trop court répond `400
+   code: "pseudo_too_short"`, un pseudo réservé `400 code:
+   "pseudo_forbidden"`.
 5. **Sauvegarde** : texte non vide, ≤ 1 000 000 caractères. Le Worker ne
    l'interprète jamais : le jeu vérifie le hash et l'UUID avant de l'importer.
 6. **Rétention** : les 5 envois les plus récents d'un compte sont conservés ; les
@@ -60,7 +66,7 @@ et écrit dans chaque fichier de sauvegarde.
 
 | Code | Cas |
 | --- | --- |
-| `400` | `uuid` absent ou non v4, `pseudo` vide/trop long/avec caractère de contrôle, `save` vide, JSON invalide |
+| `400` | `uuid` absent ou non v4, `pseudo` vide/trop long/avec caractère de contrôle, `code: "pseudo_too_short"` ou `code: "pseudo_forbidden"`, `save` vide, JSON invalide |
 | `409` | `code: "pseudo_taken"` — le pseudo appartient à un autre UUID |
 | `413` | sauvegarde au-delà de 1 000 000 caractères |
 | `405` | méthode autre que `GET`/`POST`/`OPTIONS` |
@@ -174,7 +180,7 @@ compte autorisé).
 
 | Code | Cas |
 | --- | --- |
-| `400` | UUID invalide, pseudo absent/invalide, `stats` invalide (`code: "invalid_stats"`), JSON invalide |
+| `400` | UUID invalide, pseudo absent/invalide (dont `code: "pseudo_too_short"` et `code: "pseudo_forbidden"`), `stats` invalide (`code: "invalid_stats"`), JSON invalide |
 | `409` | `code: "pseudo_taken"` — le pseudo appartient à un autre UUID |
 | `405` | méthode autre que `GET`/`POST`/`OPTIONS` |
 

@@ -242,16 +242,16 @@ test('POST /profile creates the account and its single stats row', async () => {
   const { db, accounts, userstats, statements } = fakeDb();
 
   const result = await handleProfileRequest(
-    post('/profile', { uuid: UUID, pseudo: 'Ash', stats: statsBody() }),
+    post('/profile', { uuid: UUID, pseudo: 'Red', stats: statsBody() }),
     db,
     '/profile'
   );
 
   assert.equal(result.status, 201);
-  assert.equal(result.body.pseudo, 'Ash');
+  assert.equal(result.body.pseudo, 'Red');
   assert.equal(result.body.level, 7);
   assert.equal(result.body.updated_at, NOW);
-  assert.equal(accounts.get(UUID).pseudo, 'Ash');
+  assert.equal(accounts.get(UUID).pseudo, 'Red');
   assert.equal(userstats.size, 1);
   assert.equal(userstats.get(UUID).profile_icon, 'shop-scout-1');
   assert.equal(userstats.get(UUID).idpokefav, '25');
@@ -264,18 +264,18 @@ test('a later publish updates the same row and may rename its own account', asyn
   const { db, accounts, userstats } = fakeDb();
 
   await handleProfileRequest(
-    post('/profile', { uuid: UUID, pseudo: 'Ash', stats: statsBody() }),
+    post('/profile', { uuid: UUID, pseudo: 'Red', stats: statsBody() }),
     db,
     '/profile'
   );
   const result = await handleProfileRequest(
-    post('/profile', { uuid: UUID, pseudo: 'Ash Jr', stats: statsBody({ level: 9, total_xp: 2222 }) }),
+    post('/profile', { uuid: UUID, pseudo: 'Red Jr', stats: statsBody({ level: 9, total_xp: 2222 }) }),
     db,
     '/profile'
   );
 
   assert.equal(result.status, 201);
-  assert.equal(accounts.get(UUID).pseudo, 'Ash Jr');
+  assert.equal(accounts.get(UUID).pseudo, 'Red Jr');
   assert.equal(userstats.size, 1);
   assert.equal(userstats.get(UUID).level, 9);
   assert.equal(userstats.get(UUID).total_xp, 2222);
@@ -303,7 +303,7 @@ test('a publish without a valid summary writes nothing', async () => {
   const { db, statements } = fakeDb();
 
   const result = await handleProfileRequest(
-    post('/profile', { uuid: UUID, pseudo: 'Ash', stats: { profile_icon: '!!!' } }),
+    post('/profile', { uuid: UUID, pseudo: 'Red', stats: { profile_icon: '!!!' } }),
     db,
     '/profile'
   );
@@ -315,14 +315,14 @@ test('a publish without a valid summary writes nothing', async () => {
 
 test('GET /profile returns the summary, or exists: false before publication', async () => {
   const { db } = fakeDb({
-    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
     userstats: [{ uuid: UUID, ...statsBody() }],
   });
 
   const found = await handleProfileRequest(get(`/profile?uuid=${UUID}`), db, '/profile');
   assert.equal(found.status, 200);
   assert.equal(found.body.exists, true);
-  assert.equal(found.body.pseudo, 'Ash');
+  assert.equal(found.body.pseudo, 'Red');
   assert.equal(found.body.stats.level, 7);
   assert.equal(found.body.stats.dex_found, 151);
   assert.equal(found.body.stats.idpokefav, '25');
@@ -338,7 +338,7 @@ test('GET /profile returns the summary, or exists: false before publication', as
 test('adding a friend requires a published profile on both sides', async () => {
   const { db, friends } = fakeDb({
     accounts: [
-      { uuid: UUID, pseudo: 'Ash' },
+      { uuid: UUID, pseudo: 'Red' },
       { uuid: FRIEND_UUID, pseudo: 'Misty' },
       { uuid: SILENT_UUID, pseudo: 'Brock' },
     ],
@@ -365,11 +365,11 @@ test('adding a friend requires a published profile on both sides', async () => {
 
 test('a player cannot add themselves', async () => {
   const { db, friends } = fakeDb({
-    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
     userstats: [{ uuid: UUID }],
   });
 
-  const result = await handleFriendsRequest(post('/friends', { uuid: UUID, pseudo: 'ash' }), db, '/friends');
+  const result = await handleFriendsRequest(post('/friends', { uuid: UUID, pseudo: 'red' }), db, '/friends');
 
   assert.equal(result.status, 400);
   assert.equal(result.body.code, 'self_follow');
@@ -378,7 +378,7 @@ test('a player cannot add themselves', async () => {
 
 test('an unknown pseudo cannot be followed', async () => {
   const { db } = fakeDb({
-    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
     userstats: [{ uuid: UUID }],
   });
 
@@ -391,7 +391,7 @@ test('an unknown pseudo cannot be followed', async () => {
 test('a followed account is listed with its summary and never its save', async () => {
   const { db, friends } = fakeDb({
     accounts: [
-      { uuid: UUID, pseudo: 'Ash' },
+      { uuid: UUID, pseudo: 'Red' },
       { uuid: FRIEND_UUID, pseudo: 'Misty' },
     ],
     userstats: [
@@ -431,7 +431,7 @@ test('a followed account is listed with its summary and never its save', async (
 test('unfollowing removes the friend and is idempotent', async () => {
   const { db, friends } = fakeDb({
     accounts: [
-      { uuid: UUID, pseudo: 'Ash' },
+      { uuid: UUID, pseudo: 'Red' },
       { uuid: FRIEND_UUID, pseudo: 'Misty' },
     ],
     userstats: [{ uuid: UUID }, { uuid: FRIEND_UUID }],
@@ -476,7 +476,7 @@ test('the X-Pokefeet-Env header routes every request to the test database', asyn
   const header = { 'X-Pokefeet-Env': 'test' };
 
   const published = await worker.fetch(
-    post('/profile', { uuid: UUID, pseudo: 'Ash', stats: statsBody() }, header),
+    post('/profile', { uuid: UUID, pseudo: 'Red', stats: statsBody() }, header),
     env
   );
   assert.equal(published.status, 201);
@@ -506,7 +506,7 @@ test('the worker exposes the new routes and DELETE in CORS', async () => {
   assert.match(preflight.headers.get('Access-Control-Allow-Methods'), /DELETE/);
 
   const published = await worker.fetch(
-    post('/profile', { uuid: UUID, pseudo: 'Ash', stats: statsBody() }),
+    post('/profile', { uuid: UUID, pseudo: 'Red', stats: statsBody() }),
     env
   );
   assert.equal(published.status, 201);

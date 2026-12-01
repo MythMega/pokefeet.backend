@@ -130,7 +130,7 @@ test('rounds are bounded and unique', () => {
 });
 
 test('saving a match requires a published public profile', async () => {
-  const { db } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Ash' }] });
+  const { db } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Red' }] });
   const result = await handleMatchRequest(
     request('POST', '/matches/weekly'),
     db,
@@ -150,7 +150,7 @@ test('saving a match requires a published public profile', async () => {
 test('a match saves every round and the leaderboard sums it', async () => {
   const { db, scores } = fakeDb({
     accounts: [
-      { uuid: UUID, pseudo: 'Ash' },
+      { uuid: UUID, pseudo: 'Red' },
       { uuid: OTHER_UUID, pseudo: 'Misty' },
     ],
     profiles: [UUID, OTHER_UUID],
@@ -173,15 +173,15 @@ test('a match saves every round and the leaderboard sums it', async () => {
   const board = await handleMatchRequest(request('GET', `/matches/weekly?week=${WEEK}&uuid=${UUID}`), db, '/matches/weekly');
   assert.equal(board.status, 200);
   assert.equal(board.body.entries.length, 2);
-  assert.deepEqual(board.body.entries[0], { pseudo: 'Ash', total: 225, best_round: 125, rounds: 2 });
-  assert.deepEqual(board.body.you, { pseudo: 'Ash', total: 225, best_round: 125, rounds: 2 });
+  assert.deepEqual(board.body.entries[0], { pseudo: 'Red', total: 225, best_round: 125, rounds: 2 });
+  assert.deepEqual(board.body.you, { pseudo: 'Red', total: 225, best_round: 125, rounds: 2 });
   assert.equal('uuid' in board.body.entries[0], false);
   assert.equal(JSON.stringify(board.body).includes(UUID), false);
 });
 
 test('replaying a round keeps the better score', async () => {
   const { db, scores } = fakeDb({
-    accounts: [{ uuid: UUID, pseudo: 'Ash' }],
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
     profiles: [UUID],
   });
   const body = (score) => ({ ...request('POST', '/matches/weekly'), json: async () => ({ uuid: UUID, week: WEEK, rounds: [{ index: 0, timeLeft: 10, score }] }) });
@@ -208,7 +208,7 @@ test('the leaderboard requires a valid Monday and only answers GET/POST', async 
 });
 
 test('the worker routes /matches/weekly', async () => {
-  const { db } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Ash' }], profiles: [UUID] });
+  const { db } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Red' }], profiles: [UUID] });
   const env = { DB: db };
 
   const board = await worker.fetch(request('GET', `/matches/weekly?week=${WEEK}`), env);
@@ -220,7 +220,7 @@ test('the worker routes /matches/weekly', async () => {
 });
 
 test('an unknown uuid cannot read a personal line', async () => {
-  const { db } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Ash' }], profiles: [UUID] });
+  const { db } = fakeDb({ accounts: [{ uuid: UUID, pseudo: 'Red' }], profiles: [UUID] });
   const board = await handleMatchRequest(
     request('GET', `/matches/weekly?week=${WEEK}&uuid=${UNKNOWN_UUID}`),
     db,

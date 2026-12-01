@@ -1,0 +1,15 @@
+{
+  "description": "Pseudos réservés ou interdits. La comparaison ignore la casse, les accents, les espaces et les symboles : « Myth' » et « myth » désignent la même entrée.",
+  "names": [
+    "Myth",
+    "Myth'",
+    "Mod",
+    "Modo",
+    "Moderator",
+    "Modérateur",
+    "Admin",
+    "Pokéfeet",
+    "Ash",
+    "Sacha"
+  ]
+}
