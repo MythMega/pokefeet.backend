@@ -125,9 +125,11 @@ Scores du Weekly Match public, une ligne par compte, semaine et round.
 | `score_cents` | `INTEGER NOT NULL` | Score en centièmes (`secondes × points/seconde`). |
 | `created_at` | `TEXT NOT NULL` | Heure serveur du dernier envoi du round. |
 
-Clé primaire `(uuid, week_start, round_index)` : rejouer un round le met à jour,
-et le Worker conserve le meilleur score. Index `idx_weekly_match_week` sur
-`(week_start, uuid)` pour le scoreboard.
+Clé primaire `(uuid, week_start, round_index)` : un round est écrit une seule
+fois, le premier score reste (`ON CONFLICT ... DO NOTHING`), et `round_index`
+reste sous la taille du match : un joueur enregistre un seul match par
+semaine. Index `idx_weekly_match_week` sur `(week_start, uuid)` pour le
+scoreboard.
 
 `06-weekly-match.sql` crée cette table (idempotent). `07-userstats-match.sql`
 ajoute les quatre colonnes `match_*` aux bases existantes ; une base neuve les

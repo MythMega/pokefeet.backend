@@ -357,6 +357,7 @@ seconde` (1,25 par défaut) ; le jeu envoie les valeurs, le Worker les borne.
 {
   "uuid": "6f9619ff-8b86-4111-b42d-00cf4fc964ff",
   "week": "2026-11-23",
+  "count": 20,
   "rounds": [
     { "index": 0, "timeLeft": 97.4, "score": 121.75 },
     { "index": 1, "timeLeft": 0, "score": 0 }
@@ -365,11 +366,16 @@ seconde` (1,25 par défaut) ; le jeu envoie les valeurs, le Worker les borne.
 ```
 
 - `week` est le **lundi** de la semaine (`AAAA-MM-JJ`).
-- `rounds` : 1 à 100 entrées, `index` entier 0–99 unique, `timeLeft` 0–3600,
+- `count` (facultatif, défaut 20) : nombre de Pokémon du match ; `index` doit
+  rester strictement inférieur, et la valeur est plafonnée à 20.
+- `rounds` : 1 à 100 entrées, `index` entier unique, `timeLeft` 0–3600,
   `score` 0–10000. Les scores sont stockés en centièmes.
 - Le compte doit avoir publié son profil (`userstats`), sinon `403
   code: "no_profile"`.
-- Rejouer un round ne fait que relever son score.
+- **Un seul match par semaine et par joueur** : un round déjà enregistré n'est
+  jamais remplacé (`saved` ne compte que les nouveaux), et le joueur ne peut
+  pas dépasser `count` rounds pour la semaine. Un renvoi réseau est donc
+  idempotent, une relance ne change aucun score.
 
 Réponse `201` : `{ "week": "2026-11-23", "saved": 2 }`.
 
@@ -388,6 +394,10 @@ Réponse `201` : `{ "week": "2026-11-23", "saved": 2 }`.
 `uuid` est optionnel : il ne sert qu'à renvoyer la ligne du joueur dans `you`.
 Aucun UUID n'est renvoyé. Sans profil publié, `POST` répond `403` ; la lecture
 du scoreboard reste publique.
+
+`you.rounds` est le nombre de rounds déjà enregistrés : quand il atteint le
+nombre de Pokémon du match, le joueur a terminé son match de la semaine et le
+jeu bloque toute relance.
 
 ### Compteurs `userstats`
 

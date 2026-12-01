@@ -20,8 +20,10 @@
 -- `score_cents` is that time multiplied by the points-per-second setting,
 -- stored in hundredths so the leaderboard sum stays exact.
 --
--- The primary key makes a round unique: replaying a match only updates it, and
--- the Worker keeps the better score (see the upsert of `src/matchService.ts`).
+-- The primary key makes a round unique: the first score written for a round is
+-- final (`ON CONFLICT ... DO NOTHING`), and `round_index` must stay below the
+-- number of Pokémon of the match, so a player stores one match per week
+-- (see `src/matchService.ts`).
 CREATE TABLE IF NOT EXISTS weekly_match_scores (
   uuid TEXT NOT NULL,
   week_start TEXT NOT NULL

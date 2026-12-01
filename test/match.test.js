@@ -1,10 +1,10 @@
 /**
  * Weekly Match scores - regression tests.
  *
- * The rules these tests keep out: a week is a Monday, rounds are bounded, only
- * an account that published its public profile can save a score, replaying a
- * round never lowers it, and the leaderboard sums the rounds without leaking
- * any UUID.
+ * The rules these tests keep out: a week is a Monday, rounds are bounded by the
+ * size of the match, only an account that published its public profile can
+ * save a score, a week holds one match per player (a stored round is never
+ * replaced), and the leaderboard sums the rounds without leaking any UUID.
  *
  * Run with `npm test`.
  */
@@ -50,25 +50,45 @@ function fakeDb(seed = {}) {
         if (/FROM userstats WHERE uuid = \?/.test(sql)) {
           return profiles.has(values[0]) ? { uuid: values[0] } : null;
         }
+        if (/FROM weekly_match_scores s/.test(sql) && /s\.uuid = \?/.test(sql)) {
+          const [week, uuid] = values;
+          const rows = [...scores.values()].filter((row) => row.uuid === uuid && row.week_start === week);
+          if (!rows.length) return null;
+          const account = accounts.get(uuid);
+          return {
+            pseudo: account ? account.pseudo : '(inconnu)',
+            total_cents: rows.reduce((sum, row) => sum + row.score_cents, 0),
+            best_cents: rows.reduce((best, row) => Math.max(best, row.score_cents), 0),
+            rounds: rows.length,
+          };
+        }
         return null;
       },
       async run() {
         if (/INSERT INTO weekly_match_scores/.test(sql)) {
           const [uuid, week, index, timeLeft, cents] = values;
           const key = `${uuid}|${week}|${index}`;
-          const existing = scores.get(key);
+          // `ON CONFLICT ... DO NOTHING` : le premier score écrit reste.
+          if (scores.has(key)) return { success: true, meta: { changes: 0 } };
           scores.set(key, {
             uuid,
             week_start: week,
             round_index: index,
             time_left: timeLeft,
-            score_cents: existing ? Math.max(existing.score_cents, cents) : cents,
+            score_cents: cents,
           });
           return { success: true, meta: { changes: 1 } };
         }
         return { success: false, meta: { changes: 0 } };
       },
       async all() {
+        if (/SELECT round_index FROM weekly_match_scores/.test(sql)) {
+          const [uuid, week] = values;
+          const results = [...scores.values()]
+            .filter((row) => row.uuid === uuid && row.week_start === week)
+            .map((row) => ({ round_index: row.round_index }));
+          return { results };
+        }
         if (/FROM weekly_match_scores/.test(sql)) {
           const [week, limit] = values;
           const groups = new Map();
@@ -179,7 +199,7 @@ test('a match saves every round and the leaderboard sums it', async () => {
   assert.equal(JSON.stringify(board.body).includes(UUID), false);
 });
 
-test('replaying a round keeps the better score', async () => {
+test('a stored round is never replaced', async () => {
   const { db, scores } = fakeDb({
     accounts: [{ uuid: UUID, pseudo: 'Red' }],
     profiles: [UUID],
@@ -187,11 +207,94 @@ test('replaying a round keeps the better score', async () => {
   const body = (score) => ({ ...request('POST', '/matches/weekly'), json: async () => ({ uuid: UUID, week: WEEK, rounds: [{ index: 0, timeLeft: 10, score }] }) });
 
   await handleMatchRequest(body(50), db, '/matches/weekly');
-  await handleMatchRequest(body(20), db, '/matches/weekly');
-  assert.equal(scores.get(`${UUID}|${WEEK}|0`).score_cents, 5000);
+  const better = await handleMatchRequest(body(150), db, '/matches/weekly');
+  const worse = await handleMatchRequest(body(20), db, '/matches/weekly');
 
-  await handleMatchRequest(body(150), db, '/matches/weekly');
-  assert.equal(scores.get(`${UUID}|${WEEK}|0`).score_cents, 15000);
+  assert.equal(better.body.saved, 0);
+  assert.equal(worse.body.saved, 0);
+  assert.equal(scores.get(`${UUID}|${WEEK}|0`).score_cents, 5000);
+});
+
+test('a player stores one match per week and a replay changes nothing', async () => {
+  const { db, scores } = fakeDb({
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
+    profiles: [UUID],
+  });
+  const rounds = (score) => Array.from({ length: 20 }, (_, index) => ({ index, timeLeft: 60, score }));
+  const body = (list) => ({ ...request('POST', '/matches/weekly'), json: async () => ({ uuid: UUID, week: WEEK, rounds: list }) });
+
+  const first = await handleMatchRequest(body(rounds(100)), db, '/matches/weekly');
+  assert.equal(first.status, 201);
+  assert.equal(first.body.saved, 20);
+  assert.equal(scores.size, 20);
+
+  const replay = await handleMatchRequest(body(rounds(150)), db, '/matches/weekly');
+  assert.equal(replay.status, 201);
+  assert.equal(replay.body.saved, 0);
+  assert.equal(scores.size, 20);
+  assert.equal(scores.get(`${UUID}|${WEEK}|0`).score_cents, 10000);
+
+  const board = await handleMatchRequest(
+    request('GET', `/matches/weekly?week=${WEEK}&uuid=${UUID}`),
+    db,
+    '/matches/weekly'
+  );
+  assert.deepEqual(board.body.you, { pseudo: 'Red', total: 2000, best_round: 100, rounds: 20 });
+});
+
+test('an interrupted match can be completed but not restarted', async () => {
+  const { db, scores } = fakeDb({
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
+    profiles: [UUID],
+  });
+  const body = (list) => ({ ...request('POST', '/matches/weekly'), json: async () => ({ uuid: UUID, week: WEEK, rounds: list }) });
+
+  await handleMatchRequest(body([{ index: 0, timeLeft: 10, score: 50 }]), db, '/matches/weekly');
+  const rest = Array.from({ length: 20 }, (_, index) => ({ index, timeLeft: 10, score: 10 }));
+  const completed = await handleMatchRequest(body(rest), db, '/matches/weekly');
+
+  assert.equal(completed.body.saved, 19);
+  assert.equal(scores.size, 20);
+  assert.equal(scores.get(`${UUID}|${WEEK}|0`).score_cents, 5000);
+});
+
+test('the match is capped at its number of rounds', async () => {
+  const { db } = fakeDb({
+    accounts: [{ uuid: UUID, pseudo: 'Red' }],
+    profiles: [UUID],
+  });
+  const body = (rounds, count) => ({ ...request('POST', '/matches/weekly'), json: async () => ({ uuid: UUID, week: WEEK, count, rounds }) });
+
+  const outOfMatch = await handleMatchRequest(
+    body([{ index: 20, timeLeft: 10, score: 5 }]),
+    db,
+    '/matches/weekly'
+  );
+  assert.equal(outOfMatch.status, 400);
+  assert.equal(outOfMatch.body.code, 'invalid_rounds');
+
+  const badCount = await handleMatchRequest(
+    body([{ index: 0, timeLeft: 10, score: 5 }], 21),
+    db,
+    '/matches/weekly'
+  );
+  assert.equal(badCount.status, 400);
+  assert.equal(badCount.body.code, 'invalid_count');
+
+  const shortMatch = await handleMatchRequest(
+    body([{ index: 4, timeLeft: 10, score: 5 }], 4),
+    db,
+    '/matches/weekly'
+  );
+  assert.equal(shortMatch.status, 400);
+
+  const inside = await handleMatchRequest(
+    body([{ index: 3, timeLeft: 10, score: 5 }], 4),
+    db,
+    '/matches/weekly'
+  );
+  assert.equal(inside.status, 201);
+  assert.equal(inside.body.saved, 1);
 });
 
 test('the leaderboard requires a valid Monday and only answers GET/POST', async () => {
@@ -217,6 +320,33 @@ test('the worker routes /matches/weekly', async () => {
 
   const route = await worker.fetch(request('GET', '/matches/nope'), env);
   assert.equal(route.status, 404);
+});
+
+test('a player outside the top 100 still gets their own line', async () => {
+  const accounts = [];
+  const profiles = [];
+  const scores = [];
+  for (let i = 0; i < 100; i++) {
+    const bot = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    accounts.push({ uuid: bot, pseudo: 'Bot' + i });
+    profiles.push(bot);
+    scores.push({ uuid: bot, week_start: WEEK, round_index: 0, time_left: 10, score_cents: 100000 - i });
+  }
+  accounts.push({ uuid: UUID, pseudo: 'Red' });
+  profiles.push(UUID);
+  scores.push({ uuid: UUID, week_start: WEEK, round_index: 0, time_left: 10, score_cents: 5 });
+
+  const { db } = fakeDb({ accounts, profiles, scores });
+  const board = await handleMatchRequest(
+    request('GET', `/matches/weekly?week=${WEEK}&uuid=${UUID}`),
+    db,
+    '/matches/weekly'
+  );
+
+  assert.equal(board.status, 200);
+  assert.equal(board.body.entries.length, 100);
+  assert.equal(board.body.entries.some((entry) => entry.pseudo === 'Red'), false);
+  assert.deepEqual(board.body.you, { pseudo: 'Red', total: 0.05, best_round: 0.05, rounds: 1 });
 });
 
 test('an unknown uuid cannot read a personal line', async () => {

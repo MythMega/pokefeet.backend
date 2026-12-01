@@ -6,11 +6,14 @@
  * second), and this service stores it so all players share one leaderboard.
  *
  * ROUTES (`/matches/weekly`)
- *   `POST /matches/weekly` with `{ uuid, week, rounds: [{ index, timeLeft,
- *   score }] }` upserts one row per round in `weekly_match_scores`. The account
- *   must have published its public profile (`userstats` row): a match is public
- *   by definition, so `403 code: "no_profile"` answers otherwise. Replaying a
- *   round only ever raises its score.
+ *   `POST /matches/weekly` with `{ uuid, week, count?, rounds: [{ index,
+ *   timeLeft, score }] }` stores one row per round in `weekly_match_scores`.
+ *   The account must have published its public profile (`userstats` row): a
+ *   match is public by definition, so `403 code: "no_profile"` answers
+ *   otherwise. One match per week and per player: a round already stored is
+ *   never replaced (`ON CONFLICT ... DO NOTHING`), and `index` must stay below
+ *   the number of rounds of the match, so a replay cannot change the
+ *   leaderboard.
  *
  *   `GET /matches/weekly?week=&uuid=` returns the leaderboard of the week
  *   (pseudo, total, best round, rounds played) and, when `uuid` is given, the
@@ -34,6 +37,14 @@ export const MAX_ROUNDS = 100;
 export const MAX_TIME_LEFT = 3600;
 export const MAX_ROUND_SCORE = 10000;
 
+/**
+ * Number of Pokémon of one weekly match. Mirrors `weeklyMatch.pokemonCount` of
+ * the game's `settings/config.json`; the game sends it as `count` and the
+ * Worker caps it here, so a client cannot store more rounds than a match. Keep
+ * both values in sync when the match size changes.
+ */
+export const WEEKLY_MATCH_ROUNDS = 20;
+
 /** Leaderboard rows returned by `GET /matches/weekly`. */
 export const LEADERBOARD_SIZE = 100;
 
@@ -55,6 +66,14 @@ export interface MatchEntry {
 /** Row read from the leaderboard query. */
 interface LeaderboardRow {
   uuid: string;
+  pseudo: string;
+  total_cents: number;
+  best_cents: number;
+  rounds: number;
+}
+
+/** Own line of a player who is not part of the leaderboard page. */
+interface OwnRow {
   pseudo: string;
   total_cents: number;
   best_cents: number;
@@ -99,16 +118,17 @@ export function normalizeWeek(value: unknown): string | null {
  * Validates the rounds sent by the game.
  *
  * @param {unknown} value - `rounds` field of the body.
+ * @param {number} [limit] - Number of rounds of the match; indices must stay below.
  * @returns {MatchRound[]|null} The rounds, or null when one is invalid.
  */
-export function normalizeRounds(value: unknown): MatchRound[] | null {
+export function normalizeRounds(value: unknown, limit: number = MAX_ROUNDS): MatchRound[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ROUNDS) return null;
   const rounds: MatchRound[] = [];
   const seen = new Set<number>();
   for (const raw of value) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const item = raw as Record<string, unknown>;
-    const index = readNumber(item.index, 0, MAX_ROUNDS - 1);
+    const index = readNumber(item.index, 0, Math.max(0, limit - 1));
     const timeLeft = readNumber(item.timeLeft, 0, MAX_TIME_LEFT);
     const score = readNumber(item.score, 0, MAX_ROUND_SCORE);
     if (index === null || !Number.isInteger(index)) return null;
@@ -157,7 +177,9 @@ async function readBody(request: Request): Promise<Record<string, unknown> | nul
 async function saveMatch(db: D1Database, body: Record<string, unknown>): Promise<SaveRouteResult> {
   const uuid = normalizeUuid(body.uuid);
   const week = normalizeWeek(body.week);
-  const rounds = normalizeRounds(body.rounds);
+  const count = body.count === undefined || body.count === null
+    ? WEEKLY_MATCH_ROUNDS
+    : readNumber(body.count, 1, WEEKLY_MATCH_ROUNDS);
 
   if (!uuid) {
     return { status: 400, body: { error: "Le champ 'uuid' doit être un UUID v4 valide." } };
@@ -168,6 +190,16 @@ async function saveMatch(db: D1Database, body: Record<string, unknown>): Promise
       body: { error: "Le champ 'week' doit être le lundi du match (AAAA-MM-JJ)." },
     };
   }
+  if (count === null || !Number.isInteger(count)) {
+    return {
+      status: 400,
+      body: {
+        code: 'invalid_count',
+        error: `Le champ 'count' doit être un entier entre 1 et ${WEEKLY_MATCH_ROUNDS}.`,
+      },
+    };
+  }
+  const rounds = normalizeRounds(body.rounds, count);
   if (!rounds) {
     return {
       status: 400,
@@ -189,22 +221,29 @@ async function saveMatch(db: D1Database, body: Record<string, unknown>): Promise
     };
   }
 
-  for (const round of rounds) {
+  // Un seul match par semaine : un round déjà stocké n'est jamais remplacé, et
+  // les rounds du match en cours sont les seuls que le joueur peut encore
+  // écrire (`index` < count). Un renvoi réseau est donc idempotent.
+  const stored = await db
+    .prepare('SELECT round_index FROM weekly_match_scores WHERE uuid = ? AND week_start = ?')
+    .bind(uuid, week)
+    .all<{ round_index: number }>();
+  const known = new Set((stored.results ?? []).map((row) => Number(row.round_index)));
+  const fresh = rounds.filter((round) => !known.has(round.index));
+
+  for (const round of fresh) {
     await db
       .prepare(
         `INSERT INTO weekly_match_scores
            (uuid, week_start, round_index, time_left, score_cents)
          VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(uuid, week_start, round_index) DO UPDATE SET
-           time_left = excluded.time_left,
-           score_cents = MAX(weekly_match_scores.score_cents, excluded.score_cents),
-           created_at = datetime('now')`
+         ON CONFLICT(uuid, week_start, round_index) DO NOTHING`
       )
       .bind(uuid, week, round.index, round.timeLeft, scoreCents(round.score))
       .run();
   }
 
-  return { status: 201, body: { week, saved: rounds.length } };
+  return { status: 201, body: { week, saved: fresh.length } };
 }
 
 /**
@@ -252,6 +291,33 @@ async function readLeaderboard(request: Request, db: D1Database): Promise<SaveRo
     };
     if (uuid && row.uuid === uuid) you = entry;
     entries.push(entry);
+  }
+
+  // Le joueur peut être hors du top `LEADERBOARD_SIZE` : sa ligne est relue à
+  // part. Sans elle le jeu ne saurait pas que la semaine est déjà jouée et
+  // autoriserait une relance après un rechargement.
+  if (uuid && !you) {
+    const own = await db
+      .prepare(
+        `SELECT a.pseudo AS pseudo,
+                SUM(s.score_cents) AS total_cents,
+                MAX(s.score_cents) AS best_cents,
+                COUNT(*) AS rounds
+           FROM weekly_match_scores s
+           JOIN accounts a ON a.uuid = s.uuid
+          WHERE s.week_start = ? AND s.uuid = ?
+          GROUP BY a.pseudo`
+      )
+      .bind(week, uuid)
+      .first<OwnRow>();
+    if (own) {
+      you = {
+        pseudo: own.pseudo,
+        total: scorePoints(Number(own.total_cents)),
+        best_round: scorePoints(Number(own.best_cents)),
+        rounds: Number(own.rounds),
+      };
+    }
   }
 
   return { status: 200, body: { week, entries, you } };
