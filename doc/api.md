@@ -145,6 +145,10 @@ sauvegarde. Il est créé ou remplacé par `POST /profile` et lu par
     "profile_icon": "shop-scout-1",
     "idpokefav": "25",
     "pokefavshiny": true,
+    "avatar_zoom": true,
+    "sprite_front": false,
+    "sprite_x_pos": 2,
+    "sprite_y_pos": -2,
     "daily_played": 12,
     "daily_completed": 10,
     "daily_perfects": 3,
@@ -167,6 +171,19 @@ entier positif ou nul ; `profile_icon` doit suivre `[a-z0-9][a-z0-9-]{0,63}`.
 `6-M-X`), ou `null` quand aucun n'est choisi ; il suit
 `[a-z0-9][a-z0-9-]{0,15}`. `pokefavshiny` est un booléen qui indique la forme
 chromatique de ce même Pokémon.
+
+La mise en page de ce sprite accompagne le résumé :
+
+| Champ | Valeurs | Rôle |
+| --- | --- | --- |
+| `avatar_zoom` | booléen | `true` agrandit le sprite sur la photo. |
+| `sprite_front` | `true`, `false`, `null`/`"auto"` | Plan du sprite : devant la photo, derrière, ou automatique. |
+| `sprite_x_pos` | `-2` … `2`, `null`/`"auto"` | Ancre horizontale : `-2` gauche, `0` centre, `2` droite. |
+| `sprite_y_pos` | `-2` … `2`, `null`/`"auto"` | Ancre verticale : `-2` bas, `0` milieu, `2` haut. |
+
+`null` (ou `"auto"`) est la valeur par défaut et laisse le jeu placer le
+sprite tout seul. Un champ absent garde cette valeur automatique ; une valeur
+hors de ces bornes rend le résumé invalide (`400 invalid_stats`).
 
 Réponse `201 Created` :
 
@@ -199,6 +216,10 @@ compte autorisé).
     "profile_icon": "shop-scout-1",
     "idpokefav": "25",
     "pokefavshiny": true,
+    "avatar_zoom": true,
+    "sprite_front": false,
+    "sprite_x_pos": 2,
+    "sprite_y_pos": -2,
     "daily_played": 12,
     "daily_completed": 10,
     "daily_perfects": 3,
@@ -263,6 +284,10 @@ Suivre deux fois la même personne ne change rien (idempotent).
       "profile_icon": "challenge-venimous-1",
       "idpokefav": "25",
       "pokefavshiny": true,
+    "avatar_zoom": true,
+    "sprite_front": false,
+    "sprite_x_pos": 2,
+    "sprite_y_pos": -2,
       "daily_played": 20,
       "daily_completed": 18,
       "daily_perfects": 5,

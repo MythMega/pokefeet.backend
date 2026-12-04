@@ -23,17 +23,29 @@ npm run db:init:test:local   # base de test locale
 npm run db:init:test         # base de test distante
 ```
 
-Les scripts sont idempotents. Une base `userstats` créée avant le Pokémon
-favori reçoit ses deux colonnes avec `sql/schema/05-userstats-pokefav.sql`
-(une seule fois, en `--local` comme en `--remote`). En cas de doute sur l'état :
+Les scripts sont idempotents : ils créent les tables (`01` à `04`, puis
+`06-weekly-match.sql` et `08-custom-match.sql`). Deux migrations ne s'appliquent
+qu'une seule fois, à la main, sur une base dont la table `userstats` a été créée
+avant leurs colonnes :
+
+- `sql/schema/05-userstats-pokefav.sql` ajoute `idpokefav` et `pokefavshiny` ;
+- `sql/schema/07-userstats-match.sql` ajoute les quatre compteurs `match_*` du
+  Weekly Match public ;
+- `sql/schema/09-userstats-pokefav-layout.sql` ajoute `avatar_zoom`,
+  `sprite_front`, `sprite_x_pos` et `sprite_y_pos` (mise en page du Pokémon
+  favori sur la photo de profil).
+
+Sans la seconde, `GET /profile` et `GET /friends` répondent `500` avec
+`no such column: match_played` (visible avec `npx wrangler tail`). En cas de
+doute sur l'état :
 
 ```bash
 npx wrangler d1 execute pokefeet-db --remote --command \
   "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;"
 ```
 
-Attendu : `accounts`, `saves`, `userstats`, `friends` (et les tables internes
-de D1).
+Attendu : `accounts`, `saves`, `userstats`, `friends`, `weekly_match_scores`,
+`custom_match`, `custom_match_play` (et les tables internes de D1).
 
 ## 3. Développement local
 

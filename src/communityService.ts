@@ -54,6 +54,14 @@ export interface UserStats {
   idpokefav: string | null;
   /** True when the favourite Pokémon is the shiny form. */
   pokefavshiny: boolean;
+  /** True when the favourite sprite is enlarged on the profile picture. */
+  avatar_zoom: boolean;
+  /** `null` = automatic, `true` in front of the picture, `false` behind it. */
+  sprite_front: boolean | null;
+  /** `null` = automatic, else -2 (left) … 2 (right). */
+  sprite_x_pos: number | null;
+  /** `null` = automatic, else -2 (bottom) … 2 (top). */
+  sprite_y_pos: number | null;
   daily_played: number;
   daily_completed: number;
   daily_perfects: number;
@@ -75,15 +83,22 @@ export interface UserStatsRow extends UserStats {
   updated_at: string;
 }
 
-/** The same row as SQLite stores it: booleans are integers. */
-interface UserStatsDbRow extends Omit<UserStatsRow, 'pokefavshiny'> {
+/** Columns stored as integers that the API exposes as booleans. */
+interface BooleanColumns {
   pokefavshiny: number;
+  avatar_zoom: number;
+  sprite_front: number | null;
 }
 
+/** The same row as SQLite stores it: booleans are integers. */
+interface UserStatsDbRow
+  extends Omit<UserStatsRow, 'pokefavshiny' | 'avatar_zoom' | 'sprite_front'>,
+    BooleanColumns {}
+
 /** A `userstats` row joined to the pseudo of its account. */
-interface FriendDbRow extends Omit<FriendSummary, 'pokefavshiny'> {
-  pokefavshiny: number;
-}
+interface FriendDbRow
+  extends Omit<FriendSummary, 'pokefavshiny' | 'avatar_zoom' | 'sprite_front'>,
+    BooleanColumns {}
 
 /** A friend as returned by `GET /friends`. */
 export interface FriendSummary extends UserStatsRow {
@@ -117,6 +132,10 @@ const SELECT_FIELDS = [
   'profile_icon',
   'idpokefav',
   'pokefavshiny',
+  'avatar_zoom',
+  'sprite_front',
+  'sprite_x_pos',
+  'sprite_y_pos',
   'daily_played',
   'daily_completed',
   'daily_perfects',
@@ -157,10 +176,22 @@ function readInteger(value: unknown, min: number, max: number): number | null {
 }
 
 /**
+ * Reads one sprite anchor.
+ *
+ * @param {unknown} value - Raw value from the body.
+ * @returns {number|null|undefined} The anchor, null for `auto`, undefined when invalid.
+ */
+function readSpritePosition(value: unknown): number | null | undefined {
+  if (value === undefined || value === null || value === 'auto') return null;
+  return readInteger(value, -2, 2) ?? undefined;
+}
+
+/**
  * Validates the summary sent by the game.
  *
  * Every counter is optional and defaults to 0; a present value must be a
  * non-negative integer. `level` defaults to 1 and `profile_icon` to `level-0`.
+ * The favourite layout accepts `null` or `"auto"` for "automatic".
  *
  * @param {unknown} value - `stats` field of the request body.
  * @returns {UserStats|null} The normalized summary, or null when invalid.
@@ -175,6 +206,10 @@ export function normalizeStats(value: unknown): UserStats | null {
     profile_icon: 'level-0',
     idpokefav: null,
     pokefavshiny: false,
+    avatar_zoom: false,
+    sprite_front: null,
+    sprite_x_pos: null,
+    sprite_y_pos: null,
     daily_played: 0,
     daily_completed: 0,
     daily_perfects: 0,
@@ -226,7 +261,45 @@ export function normalizeStats(value: unknown): UserStats | null {
     stats.pokefavshiny = Boolean(shiny);
   }
 
+  if (raw.avatar_zoom !== undefined && raw.avatar_zoom !== null) {
+    const zoom = raw.avatar_zoom;
+    if (typeof zoom !== 'boolean' && zoom !== 0 && zoom !== 1) return null;
+    stats.avatar_zoom = Boolean(zoom);
+  }
+
+  // `sprite_front` is tri-state: true in front, false behind, absent/null/auto
+  // keeps the automatic rule of the game.
+  if (raw.sprite_front !== undefined && raw.sprite_front !== null && raw.sprite_front !== 'auto') {
+    const front = raw.sprite_front;
+    if (typeof front !== 'boolean' && front !== 0 && front !== 1) return null;
+    stats.sprite_front = Boolean(front);
+  }
+
+  const x = readSpritePosition(raw.sprite_x_pos);
+  if (x === undefined) return null;
+  stats.sprite_x_pos = x;
+
+  const y = readSpritePosition(raw.sprite_y_pos);
+  if (y === undefined) return null;
+  stats.sprite_y_pos = y;
+
   return stats;
+}
+
+/**
+ * Converts the integer columns of a row to the booleans of the API.
+ *
+ * @param {BooleanColumns} row - Row as SQLite returns it.
+ * @returns {{pokefavshiny: boolean, avatar_zoom: boolean, sprite_front: boolean|null}} The API values.
+ */
+function rowBooleans(row: BooleanColumns) {
+  return {
+    pokefavshiny: Boolean(row.pokefavshiny),
+    avatar_zoom: Boolean(row.avatar_zoom),
+    sprite_front: row.sprite_front === null || row.sprite_front === undefined
+      ? null
+      : Boolean(row.sprite_front),
+  };
 }
 
 /**
@@ -242,7 +315,7 @@ async function readUserStats(db: D1Database, uuid: string): Promise<UserStatsRow
     .bind(uuid)
     .first<UserStatsDbRow>();
   if (!row) return null;
-  return { ...row, pokefavshiny: Boolean(row.pokefavshiny) };
+  return { ...row, ...rowBooleans(row) };
 }
 
 /**
@@ -258,18 +331,23 @@ async function saveUserStats(db: D1Database, uuid: string, stats: UserStats): Pr
     .prepare(
       `INSERT INTO userstats (
          uuid, level, total_xp, profile_icon, idpokefav, pokefavshiny,
+         avatar_zoom, sprite_front, sprite_x_pos, sprite_y_pos,
          daily_played, daily_completed, daily_perfects,
          weekly_played, weekly_completed, weekly_perfects,
          match_played, match_found, match_best_round, match_best_score,
          marathon_best_score, marathon_best_streak,
          challenges_completed, dex_found, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(uuid) DO UPDATE SET
          level = excluded.level,
          total_xp = excluded.total_xp,
          profile_icon = excluded.profile_icon,
          idpokefav = excluded.idpokefav,
          pokefavshiny = excluded.pokefavshiny,
+         avatar_zoom = excluded.avatar_zoom,
+         sprite_front = excluded.sprite_front,
+         sprite_x_pos = excluded.sprite_x_pos,
+         sprite_y_pos = excluded.sprite_y_pos,
          daily_played = excluded.daily_played,
          daily_completed = excluded.daily_completed,
          daily_perfects = excluded.daily_perfects,
@@ -293,6 +371,10 @@ async function saveUserStats(db: D1Database, uuid: string, stats: UserStats): Pr
       stats.profile_icon,
       stats.idpokefav,
       stats.pokefavshiny ? 1 : 0,
+      stats.avatar_zoom ? 1 : 0,
+      stats.sprite_front === null ? null : (stats.sprite_front ? 1 : 0),
+      stats.sprite_x_pos,
+      stats.sprite_y_pos,
       stats.daily_played,
       stats.daily_completed,
       stats.daily_perfects,
@@ -443,7 +525,7 @@ async function listFriends(request: Request, db: D1Database): Promise<SaveRouteR
 
   const friends: FriendSummary[] = (rows.results ?? []).map((row) => ({
     ...row,
-    pokefavshiny: Boolean(row.pokefavshiny),
+    ...rowBooleans(row),
   }));
 
   return { status: 200, body: { friends } };

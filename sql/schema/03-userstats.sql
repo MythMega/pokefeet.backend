@@ -29,6 +29,16 @@ CREATE TABLE IF NOT EXISTS userstats (
   idpokefav TEXT
     CHECK (idpokefav IS NULL OR length(idpokefav) BETWEEN 1 AND 16),
   pokefavshiny INTEGER NOT NULL DEFAULT 0 CHECK (pokefavshiny IN (0, 1)),
+  -- Mise en page du favori : `avatar_zoom` agrandit le sprite, `sprite_front`
+  -- le passe devant la photo (`NULL` = automatique) et `sprite_*_pos` l'ancre
+  -- dans le cercle, de -2 (gauche ou bas) à 2 (droite ou haut), `NULL` =
+  -- automatique. Voir `09-userstats-pokefav-layout.sql`.
+  avatar_zoom INTEGER NOT NULL DEFAULT 0 CHECK (avatar_zoom IN (0, 1)),
+  sprite_front INTEGER CHECK (sprite_front IS NULL OR sprite_front IN (0, 1)),
+  sprite_x_pos INTEGER
+    CHECK (sprite_x_pos IS NULL OR sprite_x_pos BETWEEN -2 AND 2),
+  sprite_y_pos INTEGER
+    CHECK (sprite_y_pos IS NULL OR sprite_y_pos BETWEEN -2 AND 2),
   daily_played INTEGER NOT NULL DEFAULT 0 CHECK (daily_played >= 0),
   daily_completed INTEGER NOT NULL DEFAULT 0 CHECK (daily_completed >= 0),
   daily_perfects INTEGER NOT NULL DEFAULT 0 CHECK (daily_perfects >= 0),

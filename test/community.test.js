@@ -41,6 +41,10 @@ function fakeDb(seed = {}) {
     profile_icon: 'level-0',
     idpokefav: null,
     pokefavshiny: 0,
+    avatar_zoom: 0,
+    sprite_front: null,
+    sprite_x_pos: null,
+    sprite_y_pos: null,
     daily_played: 0,
     daily_completed: 0,
     daily_perfects: 0,
@@ -139,16 +143,24 @@ function fakeDb(seed = {}) {
             profile_icon: values[3],
             idpokefav: values[4],
             pokefavshiny: values[5],
-            daily_played: values[6],
-            daily_completed: values[7],
-            daily_perfects: values[8],
-            weekly_played: values[9],
-            weekly_completed: values[10],
-            weekly_perfects: values[11],
-            marathon_best_score: values[12],
-            marathon_best_streak: values[13],
-            challenges_completed: values[14],
-            dex_found: values[15],
+            avatar_zoom: values[6],
+            sprite_front: values[7],
+            sprite_x_pos: values[8],
+            sprite_y_pos: values[9],
+            daily_played: values[10],
+            daily_completed: values[11],
+            daily_perfects: values[12],
+            weekly_played: values[13],
+            weekly_completed: values[14],
+            weekly_perfects: values[15],
+            match_played: values[16],
+            match_found: values[17],
+            match_best_round: values[18],
+            match_best_score: values[19],
+            marathon_best_score: values[20],
+            marathon_best_streak: values[21],
+            challenges_completed: values[22],
+            dex_found: values[23],
             updated_at: NOW,
           });
           return { success: true, meta: { changes: 1 } };
@@ -189,6 +201,10 @@ function statsBody(overrides = {}) {
     profile_icon: 'shop-scout-1',
     idpokefav: '25',
     pokefavshiny: true,
+    avatar_zoom: true,
+    sprite_front: false,
+    sprite_x_pos: 2,
+    sprite_y_pos: -2,
     daily_played: 12,
     daily_completed: 10,
     daily_perfects: 3,
@@ -231,8 +247,29 @@ test('a summary defaults its counters and refuses invalid values', () => {
   assert.equal(full.marathon_best_streak, 42);
   assert.equal(full.idpokefav, '25');
   assert.equal(full.pokefavshiny, true);
+  assert.equal(full.avatar_zoom, true);
+  assert.equal(full.sprite_front, false);
+  assert.equal(full.sprite_x_pos, 2);
+  assert.equal(full.sprite_y_pos, -2);
   assert.equal(minimal.idpokefav, null);
   assert.equal(minimal.pokefavshiny, false);
+  assert.equal(minimal.avatar_zoom, false);
+  assert.equal(minimal.sprite_front, null);
+  assert.equal(minimal.sprite_x_pos, null);
+  assert.equal(minimal.sprite_y_pos, null);
+
+  // `auto` (and an absent value) keeps the automatic layout of the game.
+  assert.equal(normalizeStats({ sprite_front: 'auto' }).sprite_front, null);
+  assert.equal(normalizeStats({ sprite_x_pos: 'auto' }).sprite_x_pos, null);
+  assert.equal(normalizeStats({ sprite_y_pos: 'auto' }).sprite_y_pos, null);
+  assert.equal(normalizeStats({ sprite_x_pos: '-1' }).sprite_x_pos, -1);
+  assert.equal(normalizeStats({ avatar_zoom: 1 }).avatar_zoom, true);
+  assert.equal(normalizeStats({ avatar_zoom: 'yes' }), null);
+  assert.equal(normalizeStats({ sprite_front: 2 }), null);
+  assert.equal(normalizeStats({ sprite_front: 'front' }), null);
+  assert.equal(normalizeStats({ sprite_x_pos: 3 }), null);
+  assert.equal(normalizeStats({ sprite_x_pos: -3 }), null);
+  assert.equal(normalizeStats({ sprite_y_pos: -2.5 }), null);
 
   assert.equal(normalizeStats(null), null);
   assert.equal(normalizeStats([]), null);
@@ -266,6 +303,10 @@ test('POST /profile creates the account and its single stats row', async () => {
   assert.equal(userstats.get(UUID).profile_icon, 'shop-scout-1');
   assert.equal(userstats.get(UUID).idpokefav, '25');
   assert.equal(userstats.get(UUID).pokefavshiny, 1);
+  assert.equal(userstats.get(UUID).avatar_zoom, 1);
+  assert.equal(userstats.get(UUID).sprite_front, 0);
+  assert.equal(userstats.get(UUID).sprite_x_pos, 2);
+  assert.equal(userstats.get(UUID).sprite_y_pos, -2);
   assert.equal(userstats.get(UUID).daily_perfects, 3);
   assert.ok(statements.some(({ sql }) => /ON CONFLICT\(uuid\)/.test(sql)));
 });
@@ -337,6 +378,10 @@ test('GET /profile returns the summary, or exists: false before publication', as
   assert.equal(found.body.stats.dex_found, 151);
   assert.equal(found.body.stats.idpokefav, '25');
   assert.equal(found.body.stats.pokefavshiny, true);
+  assert.equal(found.body.stats.avatar_zoom, true);
+  assert.equal(found.body.stats.sprite_front, false);
+  assert.equal(found.body.stats.sprite_x_pos, 2);
+  assert.equal(found.body.stats.sprite_y_pos, -2);
 
   const unknown = await handleProfileRequest(get(`/profile?uuid=${SILENT_UUID}`), db, '/profile');
   assert.equal(unknown.status, 200);
@@ -442,6 +487,10 @@ test('a followed account is listed with its summary and never its save', async (
   assert.equal(friend.dex_found, 151);
   assert.equal(friend.idpokefav, '25');
   assert.equal(friend.pokefavshiny, true);
+  assert.equal(friend.avatar_zoom, true);
+  assert.equal(friend.sprite_front, false);
+  assert.equal(friend.sprite_x_pos, 2);
+  assert.equal(friend.sprite_y_pos, -2);
   assert.equal(friend.updated_at, NOW);
   assert.equal('save' in friend, false);
   assert.equal('save_blob' in friend, false);

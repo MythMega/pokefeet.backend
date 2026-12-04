@@ -44,6 +44,10 @@ Une seule ligne par compte : le profil public, mis à jour sur place par
 | `profile_icon` | `TEXT NOT NULL DEFAULT 'level-0'` | Identifiant de `data/profile_icons.json`. |
 | `idpokefav` | `TEXT NULL` | Index du Pokémon favori (`25`, `3-M`, `6-M-X`), `NULL` si aucun. |
 | `pokefavshiny` | `INTEGER NOT NULL DEFAULT 0` | `1` quand le favori est chromatique, `0` sinon. |
+| `avatar_zoom` | `INTEGER NOT NULL DEFAULT 0` | `1` quand le sprite du favori est agrandi sur la photo. |
+| `sprite_front` | `INTEGER NULL` | `1` devant la photo, `0` derrière, `NULL` = automatique (un petit sprite passe devant). |
+| `sprite_x_pos` | `INTEGER NULL` | Ancre horizontale : `-2` gauche, `-1` un peu à gauche, `0` centre, `1` un peu à droite, `2` droite ; `NULL` = automatique. |
+| `sprite_y_pos` | `INTEGER NULL` | Ancre verticale : `-2` bas, `-1` un peu au-dessus, `0` milieu, `1` un peu plus haut, `2` haut ; `NULL` = automatique. |
 | `daily_played`, `daily_completed`, `daily_perfects` | `INTEGER NOT NULL DEFAULT 0` | Compteurs Daily. |
 | `weekly_played`, `weekly_completed`, `weekly_perfects` | `INTEGER NOT NULL DEFAULT 0` | Compteurs Weekly. |
 | `marathon_best_score`, `marathon_best_streak` | `INTEGER NOT NULL DEFAULT 0` | Records Marathon. |
@@ -58,6 +62,10 @@ Sur une base créée avant l'ajout du Pokémon favori, rejouer
 `05-userstats-pokefav.sql` une seule fois : il ajoute `idpokefav` et
 `pokefavshiny` par `ALTER TABLE` (SQLite n'a pas de `ADD COLUMN IF NOT EXISTS`,
 un second passage échoue sans rien modifier).
+
+Même règle pour `09-userstats-pokefav-layout.sql`, qui ajoute `avatar_zoom`,
+`sprite_front`, `sprite_x_pos` et `sprite_y_pos`. Sans lui, `GET /profile` et
+`GET /friends` répondent `500` avec `no such column: avatar_zoom`.
 
 ## `friends`
 
